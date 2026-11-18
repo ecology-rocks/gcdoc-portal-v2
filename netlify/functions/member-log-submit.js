@@ -20,6 +20,15 @@ const TYPES = {
   SETUP: 'Trial Setup / Teardown (2x)'
 }
 
+// Doc ID is the lowercased email, so look that up first - it matches no matter how the Email field
+// is capitalised. Fall back to the field for any older doc whose ID isn't the email.
+async function findMember(db, email) {
+  const byId = await db.collection('members').doc(email).get()
+  if (byId.exists) return byId.data()
+  const byField = await db.collection('members').where('Email', '==', email).limit(1).get()
+  return byField.empty ? null : byField.docs[0].data()
+}
+
 function resolveType(rawType) {
   const val = String(rawType || '').toUpperCase()
   if (val === 'MAINT' || val === TYPES.MAINT.toUpperCase()) return TYPES.MAINT
@@ -77,11 +86,11 @@ export async function handler(event) {
 
   try {
     const db = getDb()
-    const memberSnap = await db.collection('members').where('Email', '==', email).limit(1).get()
-    if (memberSnap.empty) {
+    const member = await findMember(db, email)
+    if (!member) {
+      // The WP plugin turns a 404 into an "email doesn't match" message for the member
       return { statusCode: 404, body: 'No member found for that email' }
     }
-    const member = memberSnap.docs[0].data()
     const memberName = `${member.LastName || ''}, ${member.FirstName || ''}`.trim()
 
     const roundedClockHours = Math.max(0.25, Math.round(clockHours * 4) / 4)

@@ -80,11 +80,17 @@ export async function handler(event) {
 
   try {
     const db = getDb()
-    const [snap, memberSnap] = await Promise.all([
+    // Doc ID is the lowercased email, so it matches however the Email field is capitalised;
+    // fall back to the field for any older doc whose ID isn't the email.
+    const [snap, byId] = await Promise.all([
       db.collection('logs').where('MemberEmail', '==', email).get(),
-      db.collection('members').where('Email', '==', email).limit(1).get()
+      db.collection('members').doc(email).get()
     ])
-    const memberData = memberSnap.docs[0]?.data() || {}
+    let memberData = byId.exists ? byId.data() : null
+    if (!memberData) {
+      const byField = await db.collection('members').where('Email', '==', email).limit(1).get()
+      memberData = byField.docs[0]?.data() || {}
+    }
     const membershipType = memberData.MembershipType || ''
     const voucherStatus = voucherEligibility(membershipType)
     const dues2026Paid = Boolean(memberData.Dues2026Paid)

@@ -66,7 +66,8 @@ function gcdoc_call_report_endpoint($endpoint, $body, $timeout = 15) {
 
     $code = wp_remote_retrieve_response_code($response);
     if ($code !== 200) {
-        return new WP_Error('gcdoc_report_error', 'Request failed (' . $code . ').');
+        // Keep the status so callers can tell "no member for this email" (404) from an outage
+        return new WP_Error('gcdoc_report_error', 'Request failed (' . $code . ').', ['status' => $code]);
     }
 
     $data = json_decode(wp_remote_retrieve_body($response), true);
@@ -666,6 +667,15 @@ function gcdoc_ajax_log_hours() {
     $result = gcdoc_submit_member_log($email, $date, $activity, $type, $clock_hours);
 
     if (is_wp_error($result)) {
+        $err = $result->get_error_data();
+        if (is_array($err) && isset($err['status']) && (int) $err['status'] === 404) {
+            // The portal links members by email only, so this means the WP account email isn't on file
+            wp_send_json_error(['message' => sprintf(
+                'Email mismatch: your website account email (%s) doesn\'t match the email on your club membership record, so your hours couldn\'t be saved. Please contact membership@gcdoc.com so we can update it.',
+                $email
+            )], 404);
+        }
+        error_log('GCDOC log hours failed for ' . $email . ': ' . $result->get_error_message());
         wp_send_json_error(['message' => 'Unable to submit your hours right now. Please try again later.'], 502);
     }
 
