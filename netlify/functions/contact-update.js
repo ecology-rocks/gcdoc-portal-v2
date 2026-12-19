@@ -12,9 +12,11 @@ import { randomBytes } from 'node:crypto'
 // allows public `get`, so anything on the member doc is readable by anyone who knows the email.
 // contactTokens has no Firestore rule, so only this function (admin SDK) can read it.
 //
-// From WordPress (X-Report-Secret):
-//   get    { token }                         -> { ok, member: { ...EDITABLE }, confirmedAt, pendingAt }
-//   submit { token, kind: 'confirm' | 'changes', fields, note } -> { ok, kind }
+// From WordPress (X-Report-Secret), identified by EITHER the emailed link's token OR, for a member
+// logged into gcdoc.com, their WP account email (WP vouches for it, as with the hours/dues pages):
+//   get    { token | email }                         -> { ok, member: { ...EDITABLE }, confirmedAt, pendingAt }
+//   submit { token | email, kind: 'confirm' | 'changes', fields, note } -> { ok, kind }
+// Errors come back as { ok: false, error: 'invalid_link' | 'no_member' | 'bad_email' }
 // From the portal (admin's Firebase ID token):
 //   tokens { memberIds }                     -> { tokens: { memberId: token } }  (reuses existing ones)
 
@@ -63,20 +65,35 @@ async function adminEmail(db, event) {
   return roles.includes('admin') ? email : null
 }
 
-// Token -> member doc, following MovedToEmail if the member's email changed after the link was sent
-async function memberForToken(db, token) {
-  if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new InputError('invalid_link')
-  const t = await db.collection('contactTokens').doc(token).get()
-  if (!t.exists) throw new InputError('invalid_link')
-  let id = t.data().memberId
+// Member doc by ID, following MovedToEmail if their email changed since (e.g. after the link was sent)
+async function followMoves(db, id, error) {
   for (let hops = 0; hops < 3; hops++) {
     const snap = await db.collection('members').doc(id).get()
-    if (!snap.exists) throw new InputError('invalid_link')
+    if (!snap.exists) throw new InputError(error)
     const moved = snap.data().MovedToEmail
     if (!moved) return snap
     id = moved
   }
-  throw new InputError('invalid_link')
+  throw new InputError(error)
+}
+
+// The member a WP request is about: by the emailed link's token, or by a logged-in member's email
+async function memberForRequest(db, payload) {
+  const token = str(payload.token, 80)
+  if (token) {
+    if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new InputError('invalid_link')
+    const t = await db.collection('contactTokens').doc(token).get()
+    if (!t.exists) throw new InputError('invalid_link')
+    return followMoves(db, t.data().memberId, 'invalid_link')
+  }
+  const email = str(payload.email).toLowerCase()
+  if (!email.includes('@')) throw new InputError('no_member')
+  // Doc ID is the lowercased email; older docs may only match on the Email field
+  const direct = await db.collection('members').doc(email).get()
+  if (direct.exists) return followMoves(db, email, 'no_member')
+  const q = await db.collection('members').where('Email', '==', email).limit(1).get()
+  if (q.empty) throw new InputError('no_member')
+  return followMoves(db, q.docs[0].id, 'no_member')
 }
 
 async function pendingFor(db, memberId) {
@@ -87,8 +104,8 @@ async function pendingFor(db, memberId) {
 
 const tsIso = (ts) => (ts?.toDate ? ts.toDate().toISOString() : '')
 
-async function getInfo(db, token) {
-  const snap = await memberForToken(db, token)
+async function getInfo(db, payload) {
+  const snap = await memberForRequest(db, payload)
   const m = snap.data()
   const pending = await pendingFor(db, snap.id)
   return {
@@ -100,7 +117,7 @@ async function getInfo(db, token) {
 }
 
 async function submit(db, payload) {
-  const snap = await memberForToken(db, str(payload.token, 80))
+  const snap = await memberForRequest(db, payload)
   const m = snap.data()
   const note = str(payload.note, 1000)
   const fields = payload.fields && typeof payload.fields === 'object' ? payload.fields : {}
@@ -123,7 +140,7 @@ async function submit(db, payload) {
   if (!Object.keys(changes).length && !note) {
     const batch = db.batch()
     batch.update(memberRef, { ContactConfirmedAt: now })
-    batch.set(memberRef.collection('changelog').doc(), { date: now, type: 'contact_confirmed', by: 'website' })
+    batch.set(memberRef.collection('changelog').doc(), { date: now, type: 'contact_confirmed', by: 'website', via: payload.token ? 'link' : 'login' })
     await batch.commit()
     return { ok: true, kind: 'confirm' }
   }
@@ -136,7 +153,8 @@ async function submit(db, payload) {
     changes,
     note,
     status: 'pending',
-    submittedAt: now
+    submittedAt: now,
+    via: payload.token ? 'link' : 'login'
   }
   if (existing) await existing.ref.set(data)
   else await db.collection('contactUpdates').add(data)
@@ -188,7 +206,7 @@ export async function handler(event) {
     if (!process.env.REPORT_API_SECRET || providedSecret !== process.env.REPORT_API_SECRET) {
       return { statusCode: 401, body: 'Unauthorized' }
     }
-    if (payload.action === 'get') return json(200, await getInfo(db, str(payload.token, 80)))
+    if (payload.action === 'get') return json(200, await getInfo(db, payload))
     if (payload.action === 'submit') return json(200, await submit(db, payload))
     return json(400, { error: 'Unknown action.' })
   } catch (err) {

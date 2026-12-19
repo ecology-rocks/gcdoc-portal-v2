@@ -2,7 +2,7 @@
 /**
  * Plugin Name: GCDOC Member Hours
  * Description: Shows the logged-in WordPress member's volunteer hours/log history, pulled from the GCDOC portal.
- * Version: 1.01
+ * Version: 1.02
  */
 
 if (!defined('ABSPATH')) {
@@ -880,11 +880,12 @@ function gcdoc_voucher_handle_post() {
 add_action('template_redirect', 'gcdoc_voucher_handle_post');
 
 // --- [gcdoc_update_info]: "check your contact info" page ---
-// Opened from the personal link (?t=TOKEN) in the portal's mail-merge email. No login: the long
-// random token is the key, and it only ever shows/changes that one member. Corrections don't change
-// anything directly - they wait in the portal for the admin to approve (contact-update.js).
-// No nonce on the form on purpose: the token already proves who's submitting, and a cached page's
-// expired nonce would block members.
+// Two ways in: the personal link (?t=TOKEN) in the portal's mail-merge email, which needs no login -
+// the long random token is the key and only ever reaches that one member - or simply being logged
+// in, matched to the member by the WP account email like the hours/dues pages. The link wins if both.
+// Corrections don't change anything directly - they wait in the portal for the admin to approve
+// (contact-update.js). Link mode has no nonce on purpose: the token already proves who's submitting,
+// and a cached page's expired nonce would block members. Logged-in mode uses a nonce (CSRF).
 
 // Keep in sync with CONTACT_FIELDS in the portal's src/utils/contactUpdates.js
 function gcdoc_contact_fields() {
@@ -918,16 +919,34 @@ function gcdoc_contact_token_from_request() {
     return preg_match('/^[A-Za-z0-9_-]{20,64}$/', $token) ? $token : '';
 }
 
-function gcdoc_contact_handle_post() {
+// ['token' => ...] from the emailed link, ['email' => ...] for a logged-in member, or null
+function gcdoc_contact_identity() {
     $token = gcdoc_contact_token_from_request();
     if ($token !== '') {
+        return ['token' => $token];
+    }
+    if (is_user_logged_in()) {
+        $email = sanitize_email(wp_get_current_user()->user_email);
+        return $email ? ['email' => $email] : null;
+    }
+    return null;
+}
+
+function gcdoc_contact_handle_post() {
+    $identity = gcdoc_contact_identity();
+    global $post;
+    $on_page = is_singular() && $post && has_shortcode($post->post_content, 'gcdoc_update_info');
+    if ($identity && ($on_page || isset($identity['token']))) {
         // Personal details on this page: never let a cache plugin store it
         if (!defined('DONOTCACHEPAGE')) {
             define('DONOTCACHEPAGE', true);
         }
         nocache_headers();
     }
-    if (empty($_POST['gcdoc_contact_action']) || $token === '') {
+    if (empty($_POST['gcdoc_contact_action']) || !$identity) {
+        return;
+    }
+    if (isset($identity['email']) && (!isset($_POST['_gcdoc_contact_nonce']) || !wp_verify_nonce($_POST['_gcdoc_contact_nonce'], 'gcdoc_contact'))) {
         return;
     }
     $kind = $_POST['gcdoc_contact_action'] === 'changes' ? 'changes' : 'confirm';
@@ -939,9 +958,8 @@ function gcdoc_contact_handle_post() {
             }
         }
     }
-    $result = gcdoc_contact_update_call([
+    $result = gcdoc_contact_update_call($identity + [
         'action' => 'submit',
-        'token' => $token,
         'kind' => $kind,
         'fields' => $fields,
         'note' => $kind === 'changes' ? sanitize_textarea_field(wp_unslash($_POST['note'] ?? '')) : '',
@@ -953,18 +971,21 @@ function gcdoc_contact_handle_post() {
     } else {
         $flag = $result['kind'] === 'changes' ? 'sent' : 'confirmed';
     }
-    $back = add_query_arg(['t' => $token, 'result' => $flag], remove_query_arg(['t', 'result'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? ''))));
+    $back = add_query_arg(['result' => $flag], remove_query_arg(['t', 'result'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? ''))));
+    if (isset($identity['token'])) {
+        $back = add_query_arg('t', $identity['token'], $back);
+    }
     wp_safe_redirect($back);
     exit;
 }
 add_action('template_redirect', 'gcdoc_contact_handle_post');
 
 function gcdoc_update_info_shortcode() {
-    $token = gcdoc_contact_token_from_request();
+    $identity = gcdoc_contact_identity();
     $contact = '<a href="mailto:membership@gcdoc.com">membership@gcdoc.com</a>';
-    if ($token === '') {
-        return '<div class="gcdoc-update-info"><p>This page is for the personal link in your GCDOC email. '
-            . 'Please use the link from that email, or write to ' . $contact . '.</p></div>';
+    if (!$identity) {
+        return '<div class="gcdoc-update-info">' . gcdoc_login_prompt('Log in to check the contact info GCDOC has on file for you.')
+            . '<p>Or use the personal link in your GCDOC email - no login needed. Questions? Write to ' . $contact . '.</p></div>';
     }
 
     $result = isset($_GET['result']) ? sanitize_key($_GET['result']) : '';
@@ -978,10 +999,14 @@ function gcdoc_update_info_shortcode() {
             . 'If you changed your email, please also change it on your gcdoc.com account.</p></div>';
     }
 
-    $data = gcdoc_contact_update_call(['action' => 'get', 'token' => $token]);
+    $data = gcdoc_contact_update_call($identity + ['action' => 'get']);
     if (is_wp_error($data)) {
         return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">Unable to load your info right now. '
             . 'Please try again later, or write to ' . $contact . '.</p></div>';
+    }
+    if (empty($data['ok']) && isset($identity['email'])) {
+        return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">We couldn\'t find a club membership record for your account email ('
+            . esc_html($identity['email']) . '). If the club has a different email for you, use the personal link in your GCDOC email, or write to ' . $contact . '.</p></div>';
     }
     if (empty($data['ok'])) {
         return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">This link isn\'t valid. '
@@ -1012,7 +1037,11 @@ function gcdoc_update_info_shortcode() {
             If anything is wrong or missing - including how your name is spelled - fix it below and click <strong>Send corrections</strong>.</p>
 
         <form method="post" class="gcdoc-update-form">
-            <input type="hidden" name="t" value="<?php echo esc_attr($token); ?>">
+            <?php if (isset($identity['token'])) : ?>
+                <input type="hidden" name="t" value="<?php echo esc_attr($identity['token']); ?>">
+            <?php else : ?>
+                <?php wp_nonce_field('gcdoc_contact', '_gcdoc_contact_nonce'); ?>
+            <?php endif; ?>
             <fieldset>
                 <legend>Name</legend>
                 <div class="gcdoc-update-row"><?php echo $input('FirstName') . $input('LastName'); ?></div>
