@@ -40,6 +40,7 @@ const router = createRouter({
         { path: 'import', name: 'import', component: CsvImporter, meta: { role: 'admin' } },
         { path: 'vouchers', name: 'vouchers', component: VouchersView, meta: { role: 'admin' } },
         { path: 'vouchers/print', name: 'voucher-print', component: VoucherPrint, meta: { role: 'admin' } },
+        { path: 'email', name: 'email', component: () => import('@/modules/email/EmailComposer.vue'), meta: { role: 'admin' } },
         { path: 'meeting/print/:kind?', name: 'meeting-print', component: MeetingPrintable, meta: { role: 'admin' } },
         // Members
         {

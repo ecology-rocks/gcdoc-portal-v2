@@ -90,7 +90,15 @@ _Original plan notes:_
 - Decide the redemption model: vouchers redeemed against trial fees/entries elsewhere in the club's process, so this may just need a "redeemed" flag + note field rather than integration with a payment system
 - Optional later: show a member's voucher balance (earned vs. available) on the WP plugin dues/hours shortcode, same pattern as the dues estimate
 
-## Phase 6 — Group email from the portal (idea, noted 2026-11-09 — not started)
+## Phase 6 — Group email from the portal (in progress, 2026-12-19)
+
+Decided 2026-12-19: send through **Brevo** (free: 300/day) from a Netlify function with `BREVO_API_KEY`; From "GCDOC" <membership@gcdoc.com>, replies to membership@gcdoc.com (ImprovMX forwards it to the owner). Brevo's DKIM/verification DNS records sit alongside ImprovMX's MX records; only one SPF record, merged.
+
+1. **Merge editor — done.** `/email` (`src/modules/email/EmailComposer.vue`, fields in `src/utils/mailMerge.js`). "✉️ Email these N" on the Members page hands over the filtered list (`emailStore`, in memory). Subject/body with `{Field}` placeholders, per-recipient preview, warnings for blank fields, starter templates (contact-info check, applicant progress) + saved templates in localStorage. Output for now: open one email in the mail app (mailto), copy addresses, download a merge CSV.
+2. **Send via Brevo — done.** `netlify/functions/email-send.js`: the portal sends the already-merged messages in chunks of 20 with the admin's Firebase ID token (verified; caller must have the `admin` role). Recipient address comes from the member doc, never the request. Each send writes an `email_sent` changelog entry. Plain text, also sent as simple HTML. Stops if a whole chunk fails (daily limit / unverified domain); pressing Send again only sends to people not yet sent this visit.
+3. **No-login update link** (`{UpdateLink}`) for the January contact check: a per-member token page on members.gcdoc.com where the member confirms "all correct" or submits fixes; fixes go to an admin approval list, never straight into `members`. Through a Netlify function, so no Firestore rule changes. Not member logins (those stay retired).
+
+Original notes:
 
 Goal: email groups of members straight from the portal, without going through the owner's personal Gmail or the main site's MailPoet.
 

@@ -52,6 +52,7 @@ export const isEligibleToVote = (m) =>
 //   email_change           { from, to }
 //   applicant_step         { field, label, done }
 //   note                   { text }
+//   email_sent             { subject, to, messageId }   (written by netlify/functions/email-send.js)
 const changelogCollection = (memberId) => collection(db, 'members', memberId, 'changelog')
 
 const newChangelogEntry = (type, fields = {}) => ({

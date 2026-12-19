@@ -103,6 +103,8 @@ const describe = (entry) => {
         : { icon: '⬜', text: `Applicant: ${entry.label} unchecked` }
     case 'email_change':
       return { icon: '✉️', text: `Email changed: ${entry.from} → ${entry.to}` }
+    case 'email_sent':
+      return { icon: '📤', text: `Emailed: "${entry.subject}"`, detail: entry.to }
     case 'note':
       return { icon: '📝', text: entry.text }
     default:

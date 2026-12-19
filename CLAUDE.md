@@ -34,7 +34,7 @@ Because email is the doc ID and logs/vouchers reference it, never just edit the 
 - **Dates:** date-only strings (`YYYY-MM-DD` from `<input type="date">`) must be parsed as local time — use `parseLocalDate` / `todayLocalIso` from `src/utils/dates.js`, never `new Date('YYYY-MM-DD')` or `toISOString()` for dates. This bug previously shifted logs a day early and into the wrong fiscal year.
 - **Firestore rules** live in `firestore.local`, which is **gitignored** — changes there must be published to Firebase by hand; tell the owner when a rule change is needed.
 - **Dues amounts** are calculated only in PHP (`gcdoc_calculate_dues()` in the WP plugin); the portal records paid/unpaid only.
-- Netlify functions need env vars `FIREBASE_SERVICE_ACCOUNT_JSON` and `REPORT_API_SECRET`; the WP plugin's matching endpoint/secret constants are defined in `wp-config.php` (see the top of the plugin file).
+- Netlify functions need env vars `FIREBASE_SERVICE_ACCOUNT_JSON` and `REPORT_API_SECRET` (+ `BREVO_API_KEY` for `email-send.js`, the portal's mail-merge sender; it authenticates with the admin's Firebase ID token, not the shared secret); the WP plugin's matching endpoint/secret constants are defined in `wp-config.php` (see the top of the plugin file).
 - Batched writes: stay under Firestore's 500-op batch limit (existing code chunks at 200–400).
 - There is no test suite yet (Vitest is installed, `npm run test:unit`, but no tests exist). Verify changes with `npm run build`.
 

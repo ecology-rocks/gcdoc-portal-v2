@@ -1,6 +1,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { useEmailStore } from '@/stores/emailStore'
 import { useMembersStore, APPLICANT_CHECKLIST, duesStatus } from '@/stores/membersStore'
 import DuesStatusBadge from '@/components/admin/DuesStatusBadge.vue'
 import { useLogsStore } from '@/stores/logsStore'
@@ -349,6 +350,14 @@ const copyAllEmails = async () => {
     alert('Could not copy to the clipboard.')
   }
 }
+
+// Hand the current filtered list to the email composer
+const router = useRouter()
+const emailStore = useEmailStore()
+const emailShown = () => {
+  emailStore.setRecipients(filteredMembers.value.map(m => m.id))
+  router.push('/email')
+}
 </script>
 
 <template>
@@ -418,6 +427,14 @@ const copyAllEmails = async () => {
               title="Copy the email addresses of every member shown below, for a To/BCC line"
             >
                 {{ copiedAll ? '✓ Copied!' : `📋 Copy ${shownEmails.length} email${shownEmails.length === 1 ? '' : 's'}` }}
+            </button>
+            <button
+              @click="emailShown"
+              class="btn-copy-all"
+              :disabled="!filteredMembers.length"
+              title="Write a mail-merge email to every member shown below"
+            >
+                ✉️ Email these {{ filteredMembers.length }}
             </button>
         </div>
 
