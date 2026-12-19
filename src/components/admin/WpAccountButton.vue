@@ -2,8 +2,9 @@
 import { ref, computed } from 'vue'
 import { auth } from '@/firebase'
 
-// "Create website account" for a member: makes their gcdoc.com login and sends the GCDOC welcome
-// email with a set-your-password link (netlify/functions/wp-create-user.js -> WP plugin endpoint).
+// "Create website account" for a member: makes their gcdoc.com login, which triggers the site's
+// welcome email with their username and password (netlify/functions/wp-create-user.js -> WP plugin).
+// For an existing account, "Send password reset email" sends WordPress's standard reset email.
 const props = defineProps({ member: { type: Object, required: true } })
 
 const busy = ref(false)
@@ -15,8 +16,8 @@ const hasEmail = computed(() => String(props.member.Email || '').includes('@'))
 const run = async (resend) => {
   const who = `${props.member.FirstName || ''} ${props.member.LastName || ''}`.trim() || props.member.Email
   const question = resend
-    ? `Send ${who} the welcome email again, with a new set-your-password link?`
-    : `Create a gcdoc.com account for ${who} (${props.member.Email}) and email them a link to set their password?`
+    ? `Send ${who} a password reset email for their gcdoc.com account?`
+    : `Create a gcdoc.com account for ${who} (${props.member.Email})? They'll get the website's welcome email with their username and password.`
   if (!confirm(question)) return
   busy.value = true
   message.value = ''
@@ -31,9 +32,9 @@ const run = async (resend) => {
     const data = await res.json().catch(() => ({}))
     if (!res.ok || !data.ok) throw new Error(data.error || `Failed (${res.status})`)
     message.value = data.resent
-      ? `✓ Welcome email re-sent (username ${data.username}).`
+      ? `✓ Password reset email sent (username ${data.username}).`
       : data.existed
-        ? `They already had an account (username ${data.username}) - nothing created. Use "Resend welcome email" if they need a password link.`
+        ? `They already had an account (username ${data.username}) - nothing created. Use "Send password reset email" if they can't log in.`
         : `✓ Account created (username ${data.username}) and welcome email sent.`
   } catch (err) {
     console.error('Create website account failed', err)
@@ -49,7 +50,7 @@ const run = async (resend) => {
   <div class="wp-account">
     <template v-if="hasAccount">
       <span class="wp-label">🌐 Website: <strong>{{ member.WpUsername }}</strong></span>
-      <button type="button" class="btn-link" :disabled="busy" @click="run(true)">{{ busy ? 'Sending...' : 'Resend welcome email' }}</button>
+      <button type="button" class="btn-link" :disabled="busy" @click="run(true)">{{ busy ? 'Sending...' : 'Send password reset email' }}</button>
     </template>
     <button v-else type="button" class="btn-account" :disabled="busy || !hasEmail" :title="hasEmail ? '' : 'Add an email address first'" @click="run(false)">
       {{ busy ? 'Creating...' : '🌐 Create website account' }}

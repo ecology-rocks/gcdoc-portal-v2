@@ -109,7 +109,7 @@ const describe = (entry) => {
     case 'wp_account':
       return {
         icon: '🌐',
-        text: entry.resent ? `Website welcome email re-sent (${entry.username})`
+        text: entry.resent ? `Website password reset email sent (${entry.username})`
           : entry.existed ? `Website account already existed (${entry.username})`
           : `Website account created: ${entry.username}`
       }

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: GCDOC Member Hours
  * Description: Shows the logged-in WordPress member's volunteer hours/log history, pulled from the GCDOC portal.
- * Version: 1.04
+ * Version: 1.05
  */
 
 if (!defined('ABSPATH')) {
@@ -1101,9 +1101,10 @@ add_shortcode('gcdoc_update_info', 'gcdoc_update_info_shortcode');
 // --- Website accounts created from the portal ---
 // POST /wp-json/gcdoc/v1/create-member-user, called by the portal's wp-create-user Netlify function
 // with the same shared secret the plugin uses the other way (X-Report-Secret = GCDOC_REPORT_SECRET).
-// Creates a plain WP user with a fixed low role - never anything higher - and sends a GCDOC welcome
-// email with a set-your-password link. An existing account (same email) is left alone; with
-// resend=true it just gets the welcome email again.
+// Creates a plain WP user with a fixed low role - never anything higher - and triggers WordPress's
+// normal new-user email. (On gcdoc.com another plugin replaces that email with its own template that
+// includes the password, so the password is generated to be readable.) An existing account (same
+// email) is left alone; with resend=true it gets WordPress's standard password-reset email instead.
 // Override the role in wp-config.php if needed: define('GCDOC_NEW_MEMBER_ROLE', 'subscriber');
 
 function gcdoc_rest_secret_ok($request) {
@@ -1132,6 +1133,26 @@ function gcdoc_unique_username($first, $last, $email) {
     return $name;
 }
 
+// The site's welcome email shows the password, so make it easy to type from an email:
+// 12 letters/digits, no look-alikes (l 1 I O 0 o), always with a digit and both cases
+function gcdoc_readable_password() {
+    $sets = ['abcdefghijkmnpqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789'];
+    $all = implode('', $sets);
+    $chars = [];
+    foreach ($sets as $set) {
+        $chars[] = $set[random_int(0, strlen($set) - 1)];
+    }
+    while (count($chars) < 12) {
+        $chars[] = $all[random_int(0, strlen($all) - 1)];
+    }
+    // Fisher-Yates with random_int (shuffle() isn't cryptographically random)
+    for ($i = count($chars) - 1; $i > 0; $i--) {
+        $j = random_int(0, $i);
+        [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+    }
+    return implode('', $chars);
+}
+
 function gcdoc_rest_create_member_user($request) {
     $email = sanitize_email((string) $request->get_param('email'));
     $first = sanitize_text_field((string) $request->get_param('firstName'));
@@ -1143,8 +1164,11 @@ function gcdoc_rest_create_member_user($request) {
     $existing = get_user_by('email', $email);
     if ($existing) {
         if ($request->get_param('resend')) {
-            update_user_meta($existing->ID, 'gcdoc_portal_welcome', time());
-            wp_new_user_notification($existing->ID, null, 'user');
+            // The original password is gone, so a reset link is the only thing we can send
+            $sent = retrieve_password($existing->user_login);
+            if (is_wp_error($sent)) {
+                return new WP_REST_Response(['ok' => false, 'error' => $sent->get_error_message()], 200);
+            }
         }
         return new WP_REST_Response([
             'ok' => true, 'existed' => true, 'resent' => (bool) $request->get_param('resend'),
@@ -1162,7 +1186,7 @@ function gcdoc_rest_create_member_user($request) {
     $user_id = wp_insert_user([
         'user_login' => gcdoc_unique_username($first, $last, $email),
         'user_email' => $email,
-        'user_pass' => wp_generate_password(32, true, true),
+        'user_pass' => gcdoc_readable_password(),
         'first_name' => $first,
         'last_name' => $last,
         'display_name' => trim($first . ' ' . $last) ?: $email,
@@ -1172,68 +1196,12 @@ function gcdoc_rest_create_member_user($request) {
         return new WP_REST_Response(['ok' => false, 'error' => $user_id->get_error_message()], 200);
     }
     update_user_meta($user_id, 'gcdoc_portal_created', time());
-    update_user_meta($user_id, 'gcdoc_portal_welcome', time());
     wp_new_user_notification($user_id, null, 'user');
 
     $user = get_userdata($user_id);
     return new WP_REST_Response(['ok' => true, 'existed' => false, 'userId' => $user_id, 'username' => $user->user_login], 200);
 }
 
-// Portal welcome links last a week. WordPress's expiry filter is site-wide and gets no user, so
-// work out whose link is being checked from the reset request (?login=, or WP's reset cookie on the
-// set-password form) and only lengthen it for a member whose welcome link was sent recently.
-// Ordinary "Lost your password?" links for everyone else keep the 24-hour default.
-define('GCDOC_WELCOME_LINK_DAYS', 7);
-add_filter('password_reset_expiration', function ($expiration) {
-    $login = isset($_REQUEST['login']) ? wp_unslash($_REQUEST['login']) : '';
-    $cookie = 'wp-resetpass-' . COOKIEHASH;
-    if ($login === '' && isset($_COOKIE[$cookie]) && strpos($_COOKIE[$cookie], ':') !== false) {
-        $login = explode(':', wp_unslash($_COOKIE[$cookie]), 2)[0];
-    }
-    $user = $login !== '' ? get_user_by('login', sanitize_user($login)) : false;
-    if (!$user) {
-        return $expiration;
-    }
-    $sent = (int) get_user_meta($user->ID, 'gcdoc_portal_link_at', true);
-    $window = GCDOC_WELCOME_LINK_DAYS * DAY_IN_SECONDS;
-    return ($sent && time() - $sent < $window) ? max($expiration, $window) : $expiration;
-});
-
-// GCDOC wording for the "set your password" email, only for accounts the portal just created/resent
-// (gcdoc_portal_welcome set in the last few minutes) - every other new-user email stays WordPress's.
-add_filter('wp_new_user_notification_email', function ($email, $user) {
-    $flag = (int) get_user_meta($user->ID, 'gcdoc_portal_welcome', true);
-    if (!$flag || time() - $flag > 300) {
-        return $email;
-    }
-    delete_user_meta($user->ID, 'gcdoc_portal_welcome');
-    // Lets this member's link last GCDOC_WELCOME_LINK_DAYS (filter below) instead of WordPress's 24 hours
-    update_user_meta($user->ID, 'gcdoc_portal_link_at', time());
-    // A fresh key replaces the one in WordPress's default message (only the latest key works)
-    $key = get_password_reset_key($user);
-    if (is_wp_error($key)) {
-        return $email;
-    }
-    $set_url = network_site_url('wp-login.php?action=rp&key=' . $key . '&login=' . rawurlencode($user->user_login), 'login');
-    $name = $user->first_name ?: $user->display_name;
-
-    $email['subject'] = 'Welcome to GCDOC - set up your gcdoc.com account';
-    $email['message'] = "Hi {$name},\r\n\r\n"
-        . "Welcome to Gem City Dog Obedience Club! We've made you an account on gcdoc.com, where you can log your "
-        . "volunteer hours, check your dues, and find the member directory.\r\n\r\n"
-        . "Your username: {$user->user_login}\r\n"
-        . "(You can also log in with this email address.)\r\n\r\n"
-        . "Choose your password here:\r\n{$set_url}\r\n\r\n"
-        . "That link works for " . GCDOC_WELCOME_LINK_DAYS . " days. If it has expired, use \"Lost your password?\" on the login page with this email address.\r\n\r\n"
-        . "After that, log in any time at " . GCDOC_LOGIN_URL . "\r\n\r\n"
-        . "Questions? Just reply to this email.\r\n\r\n"
-        . "GCDOC Membership\r\n";
-    // WordPress passes '' when there are no headers
-    $headers = array_filter((array) ($email['headers'] ?? []));
-    $headers[] = 'Reply-To: GCDOC Membership <membership@gcdoc.com>';
-    $email['headers'] = $headers;
-    return $email;
-}, 10, 2);
 
 // --- Printable voucher cards ---
 // Same 3.5in x 2in card as the portal's VoucherPrint.vue. Cards show on screen at real size; "Print"
