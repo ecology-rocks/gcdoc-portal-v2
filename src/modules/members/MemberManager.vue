@@ -5,6 +5,7 @@ import { useEmailStore } from '@/stores/emailStore'
 import { contactConfirmedThisYear } from '@/utils/contactUpdates'
 import { useMembersStore, APPLICANT_CHECKLIST, duesStatus } from '@/stores/membersStore'
 import DuesStatusBadge from '@/components/admin/DuesStatusBadge.vue'
+import WpAccountButton from '@/components/admin/WpAccountButton.vue'
 import { useLogsStore } from '@/stores/logsStore'
 import { todayLocalIso } from '@/utils/dates'
 import {
@@ -489,6 +490,7 @@ const emailShown = () => {
                             >
                             <span>{{ item.label }}</span>
                         </label>
+                        <WpAccountButton :member="m" class="applicant-wp" />
                     </div>
                 </div>
 
@@ -818,6 +820,7 @@ const emailShown = () => {
 }
 
 .step-check input { cursor: pointer; }
+.applicant-wp { grid-column: 1 / -1; }
 
 .dues-summary-bar {
   display: flex;

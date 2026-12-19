@@ -106,6 +106,13 @@ const describe = (entry) => {
       return { icon: '✉️', text: `Email changed: ${entry.from} → ${entry.to}` }
     case 'email_sent':
       return { icon: '📤', text: `Emailed: "${entry.subject}"`, detail: entry.to }
+    case 'wp_account':
+      return {
+        icon: '🌐',
+        text: entry.resent ? `Website welcome email re-sent (${entry.username})`
+          : entry.existed ? `Website account already existed (${entry.username})`
+          : `Website account created: ${entry.username}`
+      }
     case 'contact_confirmed':
       return { icon: '☑️', text: 'Confirmed contact info is correct (website)' }
     case 'contact_update':

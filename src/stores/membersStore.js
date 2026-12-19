@@ -55,6 +55,7 @@ export const isEligibleToVote = (m) =>
 //   email_sent             { subject, to, messageId }   (written by netlify/functions/email-send.js)
 //   contact_confirmed      { }   member clicked "all correct" on the website (by: 'website'; contact-update.js)
 //   contact_update         { changes: { field: { from, to } }, note }   admin approved a website correction
+//   wp_account             { username, existed, resent }   gcdoc.com account made/welcome re-sent (wp-create-user.js)
 const changelogCollection = (memberId) => collection(db, 'members', memberId, 'changelog')
 
 const newChangelogEntry = (type, fields = {}) => ({

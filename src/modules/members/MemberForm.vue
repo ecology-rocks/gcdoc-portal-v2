@@ -36,6 +36,7 @@
               </button>
             </div>
             <p v-if="isEditMode" class="help-text">The email is the Member ID. Changing it moves their hour logs, vouchers and history to the new address.</p>
+            <WpAccountButton v-if="isEditMode && liveMember" :member="liveMember" />
           </div>
         </div>
       </div>
@@ -178,10 +179,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useMembersStore, APPLICANT_CHECKLIST } from '@/stores/membersStore'
 import MemberChangelog from './components/MemberChangelog.vue'
+import WpAccountButton from '@/components/admin/WpAccountButton.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -207,6 +209,13 @@ const form = ref({
 })
 
 const applicantChecklist = APPLICANT_CHECKLIST
+
+// The stored member (live), for the website-account button. Creating an account ticks
+// "Account Made" server-side, so copy that into the form - otherwise saving would untick it.
+const liveMember = computed(() => (isEditMode.value ? store.getMemberByEmail(route.params.id) : null))
+watch(() => liveMember.value?.ApplicantAccountMade, (done) => {
+  if (done) form.value.ApplicantAccountMade = true
+})
 
 // Type as loaded, so we can ask for a reason only when it's actually being changed
 const originalType = ref('')

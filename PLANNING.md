@@ -90,6 +90,10 @@ _Original plan notes:_
 - Decide the redemption model: vouchers redeemed against trial fees/entries elsewhere in the club's process, so this may just need a "redeemed" flag + note field rather than integration with a payment system
 - Optional later: show a member's voucher balance (earned vs. available) on the WP plugin dues/hours shortcode, same pattern as the dues estimate
 
+## Website accounts from the portal (done 2026-12-19)
+
+Replaces typing applicants into WP by hand. "🌐 Create website account" on applicant cards and the Edit Member page → `wp-create-user.js` → plugin route `gcdoc/v1/create-member-user` (shared secret). Plain WP user, role Subscriber (override `GCDOC_NEW_MEMBER_ROLE`; roles with edit_posts/edit_users/manage_options are refused), username `firstlast` (+number if taken). GCDOC welcome email (filter on `wp_new_user_notification_email`, only for portal-created/resent users) with a set-your-password link that lasts 7 days (`GCDOC_WELCOME_LINK_DAYS`; extended per user via `password_reset_expiration`, other reset links keep 24 h; "Lost your password?" after that), Reply-To membership@gcdoc.com. Existing account with that email: untouched; "Resend welcome email" sends a fresh link. Member gets `WpUsername` / `WpAccountAt`, a `wp_account` changelog entry, and Applicant "Account Made" ticked. Optional env `WP_SITE_URL` (default https://gcdoc.com).
+
 ## Phase 6 — Group email from the portal (in progress, 2026-12-19)
 
 Decided 2026-12-19: send through **Brevo** (free: 300/day) from a Netlify function with `BREVO_API_KEY`; From "GCDOC" <membership@gcdoc.com>, replies to membership@gcdoc.com (ImprovMX forwards it to the owner). Brevo's DKIM/verification DNS records sit alongside ImprovMX's MX records; only one SPF record, merged.
