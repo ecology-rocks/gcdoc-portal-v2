@@ -1,7 +1,7 @@
 // Bump the WP plugin's version by 0.01 (1.01, 1.02, ...) and zip it for upload.
 // Usage: npm run wp:release
-// Writes wordpress-plugin/gcdoc-member-hours.zip (the previous zip is kept as -last.zip).
-import { readFileSync, writeFileSync, existsSync, renameSync, rmSync } from 'node:fs'
+// Writes wordpress-plugin/gcdoc-member-hours-<version>.zip; never deletes or overwrites an existing zip.
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -10,8 +10,6 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const pluginDir = path.join(root, 'wordpress-plugin')
 const slug = 'gcdoc-member-hours'
 const mainFile = path.join(pluginDir, slug, `${slug}.php`)
-const zipFile = path.join(pluginDir, `${slug}.zip`)
-const lastZip = path.join(pluginDir, `${slug}-last.zip`)
 
 const source = readFileSync(mainFile, 'utf8')
 const match = source.match(/^(\s*\*\s*Version:\s*)(\S+)/m)
@@ -23,12 +21,11 @@ const current = Number(major) * 100 + Number(minor.padEnd(2, '0').slice(0, 2))
 const next = current + 1
 const version = `${Math.floor(next / 100)}.${String(next % 100).padStart(2, '0')}`
 
-writeFileSync(mainFile, source.replace(match[0], `${match[1]}${version}`))
+// Every release keeps its own zip - old zips are never deleted or overwritten (owner's rule)
+const zipFile = path.join(pluginDir, `${slug}-${version}.zip`)
+if (existsSync(zipFile)) throw new Error(`${path.basename(zipFile)} already exists - not overwriting it.`)
 
-if (existsSync(zipFile)) {
-  rmSync(lastZip, { force: true })
-  renameSync(zipFile, lastZip)
-}
+writeFileSync(mainFile, source.replace(match[0], `${match[1]}${version}`))
 
 // The plugin folder must be at the zip's root so WordPress replaces it on upload.
 // Windows' own tar.exe writes zips with forward-slash paths (PowerShell 5's Compress-Archive doesn't).
@@ -40,4 +37,4 @@ if (process.platform === 'win32') {
 }
 
 console.log(`${slug} ${match[2]} -> ${version}`)
-console.log(`Zipped: ${path.relative(root, zipFile)} (previous kept as ${path.basename(lastZip)})`)
+console.log(`Zipped: ${path.relative(root, zipFile)}`)
