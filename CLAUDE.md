@@ -43,3 +43,4 @@ Because email is the doc ID and logs/vouchers reference it, never just edit the 
 - Commands: `npm run dev`, `npm run build`. Deploys happen via Netlify on push.
 - Match the surrounding style: plain JS (no TypeScript), `<script setup>` SFCs, scoped CSS, short "why" comments.
 - Don't commit unless asked. When finishing a roadmap item, update PLANNING.md.
+- **After every set of changes to the WP plugin, run `npm run wp:release`**: it bumps the plugin header's `Version` by 0.01 (1.01, 1.02, …) and writes `wordpress-plugin/gcdoc-member-hours.zip` for the owner to upload (previous zip kept as `-last.zip`; zips are gitignored). Once per set of changes, not per edit, and tell the owner the new version number.

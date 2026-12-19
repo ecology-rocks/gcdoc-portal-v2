@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:unit": "vitest --passWithNoTests"
+    "test:unit": "vitest --passWithNoTests",
+    "wp:release": "node scripts/release-wp-plugin.mjs"
   },
   "dependencies": {
     "firebase": "^12.8.0",
