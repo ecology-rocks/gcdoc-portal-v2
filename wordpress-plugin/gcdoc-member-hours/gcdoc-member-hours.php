@@ -18,10 +18,6 @@ if (!defined('ABSPATH')) {
 // Optional - default to the same Netlify site as GCDOC_VOUCHER_ENDPOINT, so only set these if they live elsewhere:
 // define('GCDOC_VOUCHER_ISSUE_ENDPOINT', 'https://your-netlify-site.netlify.app/.netlify/functions/voucher-issue');
 // define('GCDOC_MEMBER_VOUCHERS_ENDPOINT', 'https://your-netlify-site.netlify.app/.netlify/functions/member-vouchers');
-// Optional admin PIN: lets people who aren't site Administrators do club-admin things on the website
-// (mark vouchers used, issue trial/instructor/one-off vouchers) after entering it once per device.
-// GCDOC_VOUCHER_PIN (the older name) still works if GCDOC_ADMIN_PIN isn't set. Use 6+ digits - it can issue vouchers.
-// define('GCDOC_ADMIN_PIN', '482613');
 
 define('GCDOC_DUES_PAGE_URL', 'https://gcdoc.com/2026-dues');
 define('GCDOC_DUES_PRODUCT_URL', 'https://gcdoc.com/product/membership-dues/');
@@ -36,14 +32,16 @@ define('GCDOC_LOGIN_URL', 'https://gcdoc.com/membership-login');
 // ([gcdoc_dues_owed] is unaffected.)
 define('GCDOC_HOURS_SHOW_DUES', false);
 
-function gcdoc_login_prompt($message) {
-    // Send the user back to whatever page they were actually trying to reach (e.g. the dues page)
-    // after they log in, rather than always dropping them on a fixed page. WPUM (and core WP login)
-    // both honor the redirect_to parameter.
+// Send the user back to whatever page they were actually trying to reach (e.g. the dues page)
+// after they log in, rather than always dropping them on a fixed page. WPUM (and core WP login)
+// both honor the redirect_to parameter.
+function gcdoc_login_url() {
     $current_url = esc_url_raw(home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? '')));
-    $login_url = add_query_arg('redirect_to', rawurlencode($current_url), GCDOC_LOGIN_URL);
+    return add_query_arg('redirect_to', rawurlencode($current_url), GCDOC_LOGIN_URL);
+}
 
-    return '<p class="gcdoc-login-prompt">' . esc_html($message) . ' <a href="' . esc_url($login_url) . '">Log in here</a>.</p>';
+function gcdoc_login_prompt($message) {
+    return '<p class="gcdoc-login-prompt">' . esc_html($message) . ' <a href="' . esc_url(gcdoc_login_url()) . '">Log in here</a>.</p>';
 }
 
 function gcdoc_call_report_endpoint($endpoint, $body, $timeout = 15) {
@@ -687,64 +685,41 @@ function gcdoc_ajax_log_hours() {
 add_action('wp_ajax_gcdoc_log_hours', 'gcdoc_ajax_log_hours');
 
 
-// --- Voucher cards: [gcdoc_voucher], [gcdoc_my_vouchers], [gcdoc_voucher_issue] ---
-// [gcdoc_voucher] is the page every voucher card's QR code opens (https://gcdoc.com/voucher/?code=XXXXXX).
+// --- Voucher cards: [gcdoc_voucher], [gcdoc_my_vouchers], [voucher_admin] ---
+// [gcdoc_voucher] is the public page every voucher card's QR code opens (https://gcdoc.com/voucher/?code=XXXXXX).
 // Anyone can check whether a code is valid, and a logged-in member also sees their own unused vouchers
 // and can reprint them. Write-in cards (issued with no person) can be claimed by code into the logged-in
-// account, so a lost write-in card can be reprinted like any other. Club admins - site Administrators, or anyone who has entered the admin PIN on
-// this device - can mark vouchers used, and issue trial / instructor / one-off vouchers on the
-// [gcdoc_voucher_issue] page. Vouchers live in the portal's database (netlify voucher-redeem.js,
+// account, so a lost write-in card can be reprinted like any other. Voucher Admins mark vouchers used
+// (on a scanned card's page, or the lookup on [voucher_admin]) and issue trial / instructor / one-off
+// vouchers on [voucher_admin]. Vouchers live in the portal's database (netlify voucher-redeem.js,
 // voucher-issue.js, member-vouchers.js).
 
-// Cookie name kept from when the PIN was voucher-only, so devices already unlocked stay unlocked.
-define('GCDOC_ADMIN_PIN_COOKIE', 'gcdoc_voucher_pin');
-define('GCDOC_ADMIN_PIN_MAX_FAILS', 5); // per IP, per 15 minutes
-
-function gcdoc_admin_pin() {
-    if (defined('GCDOC_ADMIN_PIN') && GCDOC_ADMIN_PIN !== '') {
-        return (string) GCDOC_ADMIN_PIN;
-    }
-    if (defined('GCDOC_VOUCHER_PIN') && GCDOC_VOUCHER_PIN !== '') {
-        return (string) GCDOC_VOUCHER_PIN;
-    }
-    return '';
-}
-
-function gcdoc_admin_pin_enabled() {
-    return gcdoc_admin_pin() !== '';
-}
-
-// Stored in the cookie instead of the PIN itself; changing the PIN invalidates every saved device.
-function gcdoc_admin_pin_token() {
-    return hash_hmac('sha256', gcdoc_admin_pin(), wp_salt('auth'));
-}
-
-// Who is acting as a club admin on this request (recorded on vouchers they redeem or issue), or null
-// if this visitor isn't one.
-function gcdoc_admin_actor() {
-    if (is_user_logged_in() && current_user_can('manage_options')) {
+// Voucher Admins: the gcdoc_manage_vouchers capability (ticked per profile by the gcdoc-core plugin), or
+// any Administrator - kept so admins can still do this if gcdoc-core is ever switched off. Returns the
+// name recorded on vouchers they mark used or issue, or null if this visitor isn't one.
+function gcdoc_voucher_admin_actor() {
+    if (is_user_logged_in() && (current_user_can('manage_options') || current_user_can('gcdoc_manage_vouchers'))) {
         return wp_get_current_user()->display_name;
-    }
-    if (gcdoc_admin_pin_enabled() && isset($_COOKIE[GCDOC_ADMIN_PIN_COOKIE])
-        && hash_equals(gcdoc_admin_pin_token(), (string) $_COOKIE[GCDOC_ADMIN_PIN_COOKIE])) {
-        // A PIN device that's also logged in to WordPress puts the person's name on the record
-        return is_user_logged_in() ? wp_get_current_user()->display_name . ' (PIN)' : 'PIN (website)';
     }
     return null;
 }
 
-// "Enter the admin PIN" form. Posts to gcdoc_voucher_handle_post(), which sets the device cookie.
-function gcdoc_admin_pin_form($label, $code = '') {
+// gcdoc-core lists the [voucher_admin] page on the Members Area "Club Jobs" card for Voucher Admins only
+add_filter('gcdoc_staff_tool_shortcodes', function ($tools) {
+    $tools['voucher_admin'] = 'gcdoc_manage_vouchers';
+    return $tools;
+});
+
+// "Mark Used" for a looked-up card; posts to gcdoc_voucher_handle_post(). Asks first, since it can't be undone.
+function gcdoc_voucher_redeem_form($code) {
     ob_start();
     ?>
-    <form method="post" class="gcdoc-voucher-pin">
+    <form method="post" class="gcdoc-voucher-redeem"
+        onsubmit="return confirm('Mark voucher <?php echo esc_js($code); ?> as used? This can\'t be undone.');">
         <?php wp_nonce_field('gcdoc_voucher', '_gcdoc_voucher_nonce'); ?>
-        <input type="hidden" name="gcdoc_voucher_action" value="pin">
+        <input type="hidden" name="gcdoc_voucher_action" value="redeem">
         <input type="hidden" name="code" value="<?php echo esc_attr($code); ?>">
-        <label><?php echo esc_html($label); ?>
-            <input type="password" name="pin" inputmode="numeric" autocomplete="off" required>
-        </label>
-        <button type="submit" class="gcdoc-voucher-btn-secondary">Enter PIN</button>
+        <button type="submit" class="gcdoc-voucher-btn">Mark Used</button>
     </form>
     <?php
     return ob_get_clean();
@@ -778,10 +753,7 @@ function gcdoc_voucher_result_html($result) {
     $messages = [
         'redeemed' => ['ok', '✓ Voucher marked as used.'],
         'already_used' => ['bad', 'This voucher was already used - it was not marked again.'],
-        'pin_ok' => ['ok', 'PIN accepted. This device can now mark vouchers used and issue vouchers.'],
-        'pin_bad' => ['bad', 'That PIN is not correct.'],
-        'pin_locked' => ['bad', 'Too many wrong PIN attempts. Please wait 15 minutes and try again.'],
-        'not_allowed' => ['bad', 'Only site administrators or someone with the admin PIN can mark vouchers used.'],
+        'not_allowed' => ['bad', 'Only Voucher Admins can mark vouchers used. Log in with a Voucher Admin account and try again.'],
         'claimed' => ['ok', '✓ Voucher added to your account. It\'s in your list below - if the card is ever lost, you can print it again here.'],
         'claim_already_yours' => ['ok', 'That voucher is already in your account.'],
         'claim_taken' => ['bad', 'That voucher already belongs to someone else, so it can\'t be added to your account.'],
@@ -841,8 +813,8 @@ function gcdoc_fetch_member_vouchers($email) {
     return gcdoc_call_report_endpoint($endpoint, ['email' => $email], 30);
 }
 
-// Form posts are handled before the page renders so the PIN cookie can be set, and so a refresh
-// after "Mark Used" can't resubmit (Post/Redirect/Get).
+// Form posts are handled before the page renders, so a refresh after "Mark Used" can't resubmit
+// (Post/Redirect/Get).
 function gcdoc_voucher_handle_post() {
     if (empty($_POST['gcdoc_voucher_action'])) {
         return;
@@ -858,32 +830,8 @@ function gcdoc_voucher_handle_post() {
     }
     $action = sanitize_key($_POST['gcdoc_voucher_action']);
 
-    if ($action === 'pin' && gcdoc_admin_pin_enabled()) {
-        $ip_key = 'gcdoc_vpin_fail_' . md5($_SERVER['REMOTE_ADDR'] ?? '');
-        $fails = (int) get_transient($ip_key);
-        if ($fails >= GCDOC_ADMIN_PIN_MAX_FAILS) {
-            wp_safe_redirect(add_query_arg('result', 'pin_locked', $back));
-            exit;
-        }
-        if (hash_equals(gcdoc_admin_pin(), trim((string) ($_POST['pin'] ?? '')))) {
-            delete_transient($ip_key);
-            setcookie(GCDOC_ADMIN_PIN_COOKIE, gcdoc_admin_pin_token(), [
-                'expires' => time() + 180 * DAY_IN_SECONDS,
-                'path' => COOKIEPATH ?: '/',
-                'secure' => is_ssl(),
-                'httponly' => true,
-                'samesite' => 'Lax',
-            ]);
-            wp_safe_redirect(add_query_arg('result', 'pin_ok', $back));
-        } else {
-            set_transient($ip_key, $fails + 1, 15 * MINUTE_IN_SECONDS);
-            wp_safe_redirect(add_query_arg('result', 'pin_bad', $back));
-        }
-        exit;
-    }
-
     if ($action === 'redeem') {
-        $redeemer = gcdoc_admin_actor();
+        $redeemer = gcdoc_voucher_admin_actor();
         if ($redeemer === null) {
             wp_safe_redirect(add_query_arg('result', 'not_allowed', $back));
             exit;
@@ -1113,96 +1061,112 @@ function gcdoc_my_vouchers_html() {
 }
 add_shortcode('gcdoc_my_vouchers', 'gcdoc_my_vouchers_html');
 
+// The current page's URL without the voucher pages' own query args
+function gcdoc_voucher_page_url() {
+    return remove_query_arg(['code', 'result', 'gcdoc_set', 'issued', 'hours'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? '')));
+}
+
+// "Check a voucher code" box (GET ?code= back to this page)
+function gcdoc_voucher_lookup_box_html($page_url, $heading, $intro) {
+    ob_start();
+    ?>
+    <div class="gcdoc-voucher-lookup-box">
+        <h3><?php echo esc_html($heading); ?></h3>
+        <p><?php echo esc_html($intro); ?></p>
+        <form method="get" action="<?php echo esc_url($page_url); ?>" class="gcdoc-voucher-lookup">
+            <label>
+                Voucher code
+                <input type="text" name="code" maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="e.g. K7M2QX">
+            </label>
+            <button type="submit" class="gcdoc-voucher-btn-secondary">Look up</button>
+        </form>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+
+// One looked-up card: valid/used, plus Mark Used for Voucher Admins. Shared by [gcdoc_voucher] (the page
+// a card's QR code opens) and the lookup on [voucher_admin].
+function gcdoc_voucher_lookup_html($code) {
+    $voucher = gcdoc_voucher_call($code, 'lookup');
+    if (is_wp_error($voucher)) {
+        return '<p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">Unable to look up vouchers right now. Please try again later.</p>';
+    }
+    if (empty($voucher['found'])) {
+        return '<p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">No voucher found with code <strong>'
+            . esc_html($code) . '</strong>. Check the code and try again.</p>';
+    }
+    $is_class = ($voucher['type'] ?? '') === 'class';
+    $is_used = ($voucher['status'] ?? '') === 'used';
+    $redeemer = gcdoc_voucher_admin_actor();
+
+    ob_start();
+    ?>
+    <div class="gcdoc-voucher-card <?php echo $is_class ? 'is-class' : 'is-blue'; ?>">
+        <div class="gcdoc-voucher-type"><?php echo $is_class ? 'Service Voucher' : 'Blue Ribbon Voucher'; ?></div>
+        <div class="gcdoc-voucher-value"><?php echo $is_class ? 'Good for one class' : '$20 off one trial entry'; ?></div>
+        <?php if (!$is_class) : ?><div class="gcdoc-voucher-alt">Can also be used for one free class</div><?php endif; ?>
+        <?php if (!empty($voucher['memberName'])) : ?>
+            <div class="gcdoc-voucher-name"><?php echo esc_html($voucher['memberName']); ?> <span>or household</span></div>
+        <?php else : ?>
+            <?php // Write-in card nobody has claimed: whoever holds it can use it, as before claiming existed ?>
+            <div class="gcdoc-voucher-name">Name written on card <span>or household</span></div>
+            <div class="gcdoc-voucher-alt">Write-in card - not linked to an account. Valid as long as it isn't used; no claiming needed.</div>
+        <?php endif; ?>
+        <div class="gcdoc-voucher-meta">
+            <?php echo esc_html($voucher['fyLabel']); ?>
+            <?php if (!empty($voucher['reason'])) : ?> &middot; <?php echo esc_html($voucher['reason']); ?><?php endif; ?>
+            &middot; Code <?php echo esc_html($voucher['code']); ?>
+        </div>
+
+        <?php if ($is_used) : ?>
+            <div class="gcdoc-voucher-status gcdoc-voucher-used">
+                ✗ USED
+                <?php if (!empty($voucher['usedAt'])) : ?>
+                    on <?php echo esc_html(wp_date(get_option('date_format'), strtotime($voucher['usedAt']))); ?>
+                <?php endif; ?>
+                <?php if (!empty($voucher['usedBy'])) : ?>(<?php echo esc_html($voucher['usedBy']); ?>)<?php endif; ?>
+            </div>
+        <?php else : ?>
+            <div class="gcdoc-voucher-status gcdoc-voucher-valid">✓ VALID - not yet used</div>
+
+            <?php // Not for Voucher Admins: they scan cards to mark them used, and one stray tap would claim the
+            // card into the admin's own account. An admin claiming their own card uses the code box. ?>
+            <?php if (!empty($voucher['claimable']) && $redeemer === null) : ?>
+                <div class="gcdoc-voucher-claim-here">
+                    <?php if (is_user_logged_in()) : ?>
+                        <?php echo gcdoc_voucher_claim_form($voucher['code']); ?>
+                    <?php else : ?>
+                        <?php echo gcdoc_login_prompt('Is this your card? Log in to add it to your account, so you can print it again if it\'s lost.'); ?>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($redeemer !== null) : ?>
+                <?php echo gcdoc_voucher_redeem_form($voucher['code']); ?>
+            <?php elseif (!is_user_logged_in()) : ?>
+                <?php // The login redirect brings them back to this same card ?>
+                <p class="gcdoc-voucher-staff">Voucher Admins: <a href="<?php echo esc_url(gcdoc_login_url()); ?>">log in to mark this used</a></p>
+            <?php endif; ?>
+        <?php endif; ?>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+
 function gcdoc_voucher_shortcode() {
     $code = gcdoc_voucher_normalize_code($_GET['code'] ?? '');
     $result = sanitize_key($_GET['result'] ?? '');
-    $page_url = remove_query_arg(['code', 'result'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? '')));
+    $page_url = gcdoc_voucher_page_url();
 
     ob_start();
     ?>
     <div class="gcdoc-voucher">
         <?php echo gcdoc_voucher_result_html($result); ?>
+        <?php if ($code !== '') echo gcdoc_voucher_lookup_html($code); ?>
 
-        <?php if ($code !== '') : ?>
-            <?php $voucher = gcdoc_voucher_call($code, 'lookup'); ?>
-            <?php if (is_wp_error($voucher)) : ?>
-                <p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">Unable to look up vouchers right now. Please try again later.</p>
-            <?php elseif (empty($voucher['found'])) : ?>
-                <p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">
-                    No voucher found with code <strong><?php echo esc_html($code); ?></strong>. Check the code and try again.
-                </p>
-            <?php else : ?>
-                <?php
-                $is_class = ($voucher['type'] ?? '') === 'class';
-                $is_used = ($voucher['status'] ?? '') === 'used';
-                $redeemer = gcdoc_admin_actor();
-                ?>
-                <div class="gcdoc-voucher-card <?php echo $is_class ? 'is-class' : 'is-blue'; ?>">
-                    <div class="gcdoc-voucher-type"><?php echo $is_class ? 'Service Voucher' : 'Blue Ribbon Voucher'; ?></div>
-                    <div class="gcdoc-voucher-value"><?php echo $is_class ? 'Good for one class' : '$20 off one trial entry'; ?></div>
-                    <?php if (!$is_class) : ?><div class="gcdoc-voucher-alt">Can also be used for one free class</div><?php endif; ?>
-                    <?php if (!empty($voucher['memberName'])) : ?>
-                        <div class="gcdoc-voucher-name"><?php echo esc_html($voucher['memberName']); ?> <span>or household</span></div>
-                    <?php else : ?>
-                        <?php // Write-in card nobody has claimed: whoever holds it can use it, as before claiming existed ?>
-                        <div class="gcdoc-voucher-name">Name written on card <span>or household</span></div>
-                        <div class="gcdoc-voucher-alt">Write-in card - not linked to an account. Valid as long as it isn't used; no claiming needed.</div>
-                    <?php endif; ?>
-                    <div class="gcdoc-voucher-meta">
-                        <?php echo esc_html($voucher['fyLabel']); ?>
-                        <?php if (!empty($voucher['reason'])) : ?> &middot; <?php echo esc_html($voucher['reason']); ?><?php endif; ?>
-                        &middot; Code <?php echo esc_html($voucher['code']); ?>
-                    </div>
-
-                    <?php if ($is_used) : ?>
-                        <div class="gcdoc-voucher-status gcdoc-voucher-used">
-                            ✗ USED
-                            <?php if (!empty($voucher['usedAt'])) : ?>
-                                on <?php echo esc_html(wp_date(get_option('date_format'), strtotime($voucher['usedAt']))); ?>
-                            <?php endif; ?>
-                            <?php if (!empty($voucher['usedBy'])) : ?>(<?php echo esc_html($voucher['usedBy']); ?>)<?php endif; ?>
-                        </div>
-                    <?php else : ?>
-                        <div class="gcdoc-voucher-status gcdoc-voucher-valid">✓ VALID - not yet used</div>
-
-                        <?php // Not for club admins: they scan cards to mark them used, and one stray tap would claim the
-                        // card into the admin's own account. An admin claiming their own card uses the code box. ?>
-                        <?php if (!empty($voucher['claimable']) && $redeemer === null) : ?>
-                            <div class="gcdoc-voucher-claim-here">
-                                <?php if (is_user_logged_in()) : ?>
-                                    <?php echo gcdoc_voucher_claim_form($voucher['code']); ?>
-                                <?php else : ?>
-                                    <?php echo gcdoc_login_prompt('Is this your card? Log in to add it to your account, so you can print it again if it\'s lost.'); ?>
-                                <?php endif; ?>
-                            </div>
-                        <?php endif; ?>
-
-                        <?php if ($redeemer !== null) : ?>
-                            <form method="post" class="gcdoc-voucher-redeem">
-                                <?php wp_nonce_field('gcdoc_voucher', '_gcdoc_voucher_nonce'); ?>
-                                <input type="hidden" name="gcdoc_voucher_action" value="redeem">
-                                <input type="hidden" name="code" value="<?php echo esc_attr($voucher['code']); ?>">
-                                <button type="submit" class="gcdoc-voucher-btn">Mark Used</button>
-                            </form>
-                        <?php elseif (gcdoc_admin_pin_enabled()) : ?>
-                            <?php echo gcdoc_admin_pin_form('Staff: enter the admin PIN to mark vouchers used', $voucher['code']); ?>
-                        <?php endif; ?>
-                    <?php endif; ?>
-                </div>
-            <?php endif; ?>
-        <?php endif; ?>
-
-        <div class="gcdoc-voucher-lookup-box">
-            <h3><?php echo $code === '' ? 'Check a voucher code' : 'Check another code'; ?></h3>
-            <p>Scan the QR code on a voucher card, or type the code printed under it, to see whether it's still valid.</p>
-            <form method="get" action="<?php echo esc_url($page_url); ?>" class="gcdoc-voucher-lookup">
-                <label>
-                    Voucher code
-                    <input type="text" name="code" maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="e.g. K7M2QX">
-                </label>
-                <button type="submit" class="gcdoc-voucher-btn-secondary">Look up</button>
-            </form>
-        </div>
+        <?php echo gcdoc_voucher_lookup_box_html($page_url, $code === '' ? 'Check a voucher code' : 'Check another code',
+            'Scan the QR code on a voucher card, or type the code printed under it, to see whether it\'s still valid.'); ?>
 
         <?php // Not on a scanned card's page - whoever is scanning wants that card, not their own list ?>
         <?php if ($code === '') : ?>
@@ -1226,12 +1190,12 @@ function gcdoc_voucher_shortcode() {
 }
 add_shortcode('gcdoc_voucher', 'gcdoc_voucher_shortcode');
 
-// --- Issuing vouchers from the website: [gcdoc_voucher_issue] ---
-// Club admins (Administrators or the admin PIN) issue the same hand-issued sets as the portal's Vouchers
-// page: trial workers, instructors (from the registrar's CSV - vouchers, plus service hours sent to the
-// portal's approval queue),
-// and one-offs. New vouchers start unpublished (hidden from members). After issuing, the page shows the
-// set (?gcdoc_set=..., reopenable) to check, print, publish, or delete while still unpublished.
+// --- Voucher Admin page: [voucher_admin] ---
+// Voucher Admins (see gcdoc_voucher_admin_actor()) look up a code to mark it used, and issue the same
+// hand-issued sets as the portal's Vouchers page: trial workers, instructors (from the registrar's CSV -
+// vouchers, plus service hours sent to the portal's approval queue), and one-offs. New vouchers start
+// unpublished (hidden from members). After issuing, the page shows the set (?gcdoc_set=..., reopenable)
+// to check, print, publish, or delete while still unpublished.
 
 // Vouchers per trial day, by role - starting points only, editable on the form. Keep in sync with
 // TRIAL_PRESETS in src/modules/admin/components/TrialVoucherIssuer.vue.
@@ -1249,24 +1213,22 @@ function gcdoc_fy_label($start_year) {
     return 'FY' . substr((string) ($start_year + 1), -2);
 }
 
-function gcdoc_voucher_issue_shortcode() {
+function gcdoc_voucher_admin_shortcode() {
     $result = sanitize_key($_GET['result'] ?? '');
-    $page_url = remove_query_arg(['gcdoc_set', 'issued', 'hours', 'result'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? '')));
-    $actor = gcdoc_admin_actor();
+    $code = gcdoc_voucher_normalize_code($_GET['code'] ?? '');
+    $page_url = gcdoc_voucher_page_url();
+    $actor = gcdoc_voucher_admin_actor();
+
+    // The page lock hides this from members; this check is what actually protects it
+    if ($actor === null) {
+        if (!is_user_logged_in()) {
+            return gcdoc_login_prompt('This page is for Voucher Admins.');
+        }
+        return '<p>This page is for Voucher Admins. Ask a site administrator if you need access.</p>';
+    }
 
     ob_start();
     echo '<div class="gcdoc-vissue">' . gcdoc_voucher_result_html($result);
-
-    if ($actor === null) {
-        if (gcdoc_admin_pin_enabled()) {
-            echo '<p>Issuing vouchers is for club admins. Enter the admin PIN to unlock this device.</p>';
-            echo gcdoc_admin_pin_form('Admin PIN');
-        } else {
-            echo '<p>Only site administrators can issue vouchers.</p>';
-        }
-        echo '</div>';
-        return ob_get_clean();
-    }
 
     $set_id = sanitize_text_field(wp_unslash($_GET['gcdoc_set'] ?? ''));
     if ($set_id !== '') {
@@ -1274,6 +1236,16 @@ function gcdoc_voucher_issue_shortcode() {
         echo '</div>';
         return ob_get_clean();
     }
+
+    echo '<div class="gcdoc-vadmin-redeem">';
+    echo '<h2>Mark a voucher used</h2>';
+    if ($code !== '') {
+        echo gcdoc_voucher_lookup_html($code);
+    }
+    echo gcdoc_voucher_lookup_box_html($page_url, $code === '' ? 'Look up a voucher' : 'Look up another voucher',
+        'Type the code printed under the card\'s QR code. (Scanning a card with your phone opens its page, which has the same Mark Used button.)');
+    echo '</div>';
+    echo '<h2>Issue vouchers</h2>';
 
     $now_year = (int) wp_date('Y');
     $current_fy = (int) wp_date('n') >= 10 ? $now_year : $now_year - 1;
@@ -1356,6 +1328,7 @@ function gcdoc_voucher_issue_shortcode() {
             Upload the registrar's list (one row per instructor per class, with Class, Instructor, and Weeks
             Attended columns - the same file the portal takes). Per class: 5+ of 7 weeks earns 1 Blue Ribbon
             voucher, and every week attended adds 1 service hour (sent to the portal admin for approval).
+            Registrars can go in the same file - put their hours in the Weeks column (there's no upper limit).
             <button type="button" class="gcdoc-vissue-link" data-template>⬇️ Download blank template</button>
         </p>
         <div class="gcdoc-vissue-fields">
@@ -1408,7 +1381,7 @@ function gcdoc_voucher_issue_shortcode() {
     echo '</div>';
     return ob_get_clean();
 }
-add_shortcode('gcdoc_voucher_issue', 'gcdoc_voucher_issue_shortcode');
+add_shortcode('voucher_admin', 'gcdoc_voucher_admin_shortcode');
 
 // The cards of one issued set: print, publish (release to members), or delete while still unpublished.
 // Stored status 'printed' is what the portal shows as "Published".
@@ -1421,6 +1394,12 @@ function gcdoc_voucher_issue_set_html($set_id, $page_url) {
         return ($c['status'] ?? '') === 'created';
     })));
     $deletable = $cards && count($unpublished) === count($cards);
+    // Write-in cards (nobody named) have no account to land in - the button says so
+    $unpublished_writeins = count(array_filter($cards, function ($c) {
+        return ($c['status'] ?? '') === 'created' && empty($c['memberEmail']);
+    }));
+    $unpublished_count = count($unpublished);
+    $to_accounts = $unpublished_count - $unpublished_writeins;
 
     ob_start();
     if (isset($_GET['issued'])) {
@@ -1438,8 +1417,9 @@ function gcdoc_voucher_issue_set_html($set_id, $page_url) {
     <?php else : ?>
         <p class="gcdoc-vcard-tip">
             Check these over first. While they're <strong>unpublished</strong>, members can't see them and you can still
-            <strong>delete the set</strong> (e.g. a file uploaded twice). When they look right, click <strong>Publish</strong>:
-            members then see them in their voucher list on the website, and the set can't be deleted any more.
+            <strong>delete the set</strong> (e.g. a file uploaded twice). When they look right, click
+            <strong>Publish &amp; add to members' accounts</strong>: each voucher is added to its member's account, so
+            they see it in their voucher list on the website, and the set can't be deleted any more.
             To print here: letter-size cardstock at <strong>100% / Actual size</strong>, margins <strong>None</strong>, cut along
             the dashed lines. Bookmark this page to come back to it.
         </p>
@@ -1448,9 +1428,9 @@ function gcdoc_voucher_issue_set_html($set_id, $page_url) {
                 <strong><?php echo count($cards); ?> cards</strong>
                 <button type="button" class="gcdoc-voucher-btn-secondary" onclick="gcdocPrintVoucherCards(this.closest('.gcdoc-vissue-set'))">🖨️ Print</button>
                 <?php if ($unpublished) : ?>
-                    <button type="button" class="gcdoc-voucher-btn-secondary" data-publish="<?php echo esc_attr(wp_json_encode($unpublished)); ?>">✓ Publish <?php echo count($unpublished); ?> to members</button>
+                    <button type="button" class="gcdoc-voucher-btn-secondary" data-publish="<?php echo esc_attr(wp_json_encode($unpublished)); ?>">✓ Publish &amp; add <?php echo esc_html($unpublished_count); ?> to members' accounts</button>
                 <?php else : ?>
-                    <span>✓ Published - members can see these.</span>
+                    <span>✓ Published - these are in members' accounts on the website.</span>
                 <?php endif; ?>
                 <?php if ($deletable) : ?>
                     <button type="button" class="gcdoc-vissue-delete" data-delete-set="<?php echo esc_attr($set_id); ?>">Delete this set</button>
@@ -1475,7 +1455,12 @@ function gcdoc_voucher_issue_set_html($set_id, $page_url) {
 
                 var publish = document.querySelector('[data-publish]');
                 if (publish) publish.addEventListener('click', function () {
-                    if (!confirm('Publish these vouchers? Members will see them on the website, and this set can\'t be deleted after this.')) return;
+                    if (!confirm(<?php echo wp_json_encode(
+                        'Publish ' . $unpublished_count . ' voucher' . ($unpublished_count === 1 ? '' : 's') . '?' . "\n\n"
+                        . ($to_accounts > 0 ? $to_accounts . ' will be added to members\' accounts - they\'ll see them in their voucher list on the website.' : '')
+                        . ($unpublished_writeins > 0 ? ($to_accounts > 0 ? ' ' : '') . $unpublished_writeins . ' write-in card' . ($unpublished_writeins === 1 ? ' has' : 's have') . ' no member yet; the holder can claim it by its code.' : '')
+                        . "\n\nAfter publishing, this set can't be deleted."
+                    ); ?>)) return;
                     publish.disabled = true;
                     post('gcdoc_voucher_mark_printed', { codes: JSON.parse(publish.getAttribute('data-publish')) })
                         .then(function () { location.reload(); })
@@ -1740,7 +1725,7 @@ function gcdoc_voucher_issue_script($config) {
         (function () {
             var form = root.querySelector('form[data-kind="instructor"]');
             var review = form.querySelector('[data-review]');
-            var MIN_WEEKS = 5, HOURS_PER_WEEK = 1, SESSION_WEEKS = 7;
+            var MIN_WEEKS = 5, HOURS_PER_WEEK = 1;
             var rows = [];
             var duplicate = false;
             var checkedName = ''; // the session name the duplicate check above was for
@@ -1845,7 +1830,7 @@ function gcdoc_voucher_issue_script($config) {
                 if (!form.elements.sessionName.value.trim()) out.push('Enter a session name');
                 if (!form.elements.sessionDate.value) out.push('Enter the session end date');
                 if (!rows.length) out.push('Upload the registrar\'s CSV');
-                if (included().some(function (r) { return !weeksOk(r); })) out.push('Fix weeks that aren\'t a whole number from 0 to ' + SESSION_WEEKS + ' in the file (or uncheck those rows)');
+                if (included().some(function (r) { return !weeksOk(r); })) out.push('Fix weeks that aren\'t a whole number in the file (or uncheck those rows)');
                 if (included().some(function (r) { return !r.memberEmail; })) out.push('Pick a member for every highlighted row (or uncheck it)');
                 if (rows.length && !included().length) out.push('No rows included');
                 return out;
@@ -1942,13 +1927,15 @@ function gcdoc_voucher_issue_script($config) {
     return ob_get_clean();
 }
 
-// AJAX endpoints for [gcdoc_voucher_issue]. Registered for logged-out visitors too, because a PIN
-// device doesn't have to be logged in to WordPress - every handler checks gcdoc_admin_actor().
+// AJAX endpoints for [voucher_admin]. Logged-in only (wp_ajax_, no nopriv), and every handler checks
+// gcdoc_voucher_admin_actor().
 function gcdoc_voucher_ajax_start() {
-    check_ajax_referer('gcdoc_voucher_issue', 'nonce');
-    $actor = gcdoc_admin_actor();
+    if (!check_ajax_referer('gcdoc_voucher_issue', 'nonce', false)) {
+        wp_send_json_error(['message' => 'This page has been open too long. Reload it and try again.'], 403);
+    }
+    $actor = gcdoc_voucher_admin_actor();
     if ($actor === null) {
-        wp_send_json_error(['message' => 'This device isn\'t unlocked for club-admin tasks. Reload the page and enter the admin PIN.'], 403);
+        wp_send_json_error(['message' => 'Only Voucher Admins can do this. Check that you\'re still logged in, then reload the page.'], 403);
     }
     $payload = json_decode(wp_unslash($_POST['payload'] ?? ''), true);
     return [$actor, is_array($payload) ? $payload : []];
@@ -1976,7 +1963,6 @@ function gcdoc_ajax_voucher_issue() {
     wp_send_json_success($result);
 }
 add_action('wp_ajax_gcdoc_voucher_issue', 'gcdoc_ajax_voucher_issue');
-add_action('wp_ajax_nopriv_gcdoc_voucher_issue', 'gcdoc_ajax_voucher_issue');
 
 function gcdoc_ajax_voucher_preview() {
     [, $payload] = gcdoc_voucher_ajax_start();
@@ -1991,7 +1977,6 @@ function gcdoc_ajax_voucher_preview() {
     wp_send_json_success($result);
 }
 add_action('wp_ajax_gcdoc_voucher_preview', 'gcdoc_ajax_voucher_preview');
-add_action('wp_ajax_nopriv_gcdoc_voucher_preview', 'gcdoc_ajax_voucher_preview');
 
 // Publish: stored status 'printed'
 function gcdoc_ajax_voucher_mark_printed() {
@@ -2003,7 +1988,6 @@ function gcdoc_ajax_voucher_mark_printed() {
     wp_send_json_success($result);
 }
 add_action('wp_ajax_gcdoc_voucher_mark_printed', 'gcdoc_ajax_voucher_mark_printed');
-add_action('wp_ajax_nopriv_gcdoc_voucher_mark_printed', 'gcdoc_ajax_voucher_mark_printed');
 
 // Only works while nothing in the set is published - voucher-issue.js enforces that
 function gcdoc_ajax_voucher_delete_set() {
@@ -2018,7 +2002,6 @@ function gcdoc_ajax_voucher_delete_set() {
     wp_send_json_success($result);
 }
 add_action('wp_ajax_gcdoc_voucher_delete_set', 'gcdoc_ajax_voucher_delete_set');
-add_action('wp_ajax_nopriv_gcdoc_voucher_delete_set', 'gcdoc_ajax_voucher_delete_set');
 
 function gcdoc_hours_styles() {
     ?>
@@ -2097,9 +2080,9 @@ function gcdoc_hours_styles() {
         .gcdoc-voucher-claim-here .gcdoc-voucher-lookup { margin-top: 0; }
         .gcdoc-voucher-btn { width: 100%; padding: 0.9rem; font-size: 1.15rem; font-weight: 800; background: #16a34a; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
         .gcdoc-voucher-btn-secondary { padding: 0.55rem 1rem; font-weight: 700; background: #fff; color: #1f2937; border: 2px solid #1f2937; border-radius: 6px; cursor: pointer; }
-        .gcdoc-voucher-pin, .gcdoc-voucher-lookup { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin-top: 0.9rem; }
-        .gcdoc-voucher-pin label, .gcdoc-voucher-lookup label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; flex: 1; min-width: 180px; }
-        .gcdoc-voucher-pin input, .gcdoc-voucher-lookup input { padding: 0.55rem 0.6rem; border: 1px solid #d1d5db; border-radius: 6px; font-size: 1rem; letter-spacing: 0.08em; }
+        .gcdoc-voucher-lookup { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin-top: 0.9rem; }
+        .gcdoc-voucher-lookup label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; flex: 1; min-width: 180px; }
+        .gcdoc-voucher-lookup input { padding: 0.55rem 0.6rem; border: 1px solid #d1d5db; border-radius: 6px; font-size: 1rem; letter-spacing: 0.08em; }
 
         /* Voucher cards (screen preview + print) - same 3.5in x 2in card as the portal's VoucherPrint.vue */
         .gcdoc-voucher-lookup-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem 1.1rem; margin: 1rem 0; background: #f9fafb; }
@@ -2141,7 +2124,10 @@ function gcdoc_hours_styles() {
             #gcdoc-print-root * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         }
 
-        /* [gcdoc_voucher_issue] */
+        /* [voucher_admin] */
+        .gcdoc-vadmin-redeem { max-width: 460px; margin-bottom: 2rem; }
+        .gcdoc-voucher-staff { margin: 0.9rem 0 0; font-size: 0.85rem; color: #4b5563; }
+        .gcdoc-voucher-staff a { color: #2563eb; text-decoration: underline; }
         .gcdoc-vissue-who { font-size: 0.9rem; color: #4b5563; }
         .gcdoc-vissue-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 1rem 0; border-bottom: 2px solid #e5e7eb; }
         .gcdoc-vissue-tabs button { background: none; border: none; border-bottom: 3px solid transparent; margin-bottom: -2px; padding: 0.5rem 0.8rem; font-weight: 700; color: #6b7280; cursor: pointer; }

@@ -195,7 +195,7 @@ const parseFile = (event) => {
         .map(r => {
           const weeksText = String(r[weeksKey] ?? '').trim()
           const weeks = Number(weeksText)
-          const weeksValid = weeksText !== '' && Number.isInteger(weeks) && weeks >= 0 && weeks <= INSTRUCTOR_SESSION_WEEKS
+          const weeksValid = weeksText !== '' && Number.isInteger(weeks) && weeks >= 0
           const instructorName = String(r[instructorKey]).trim()
           return {
             id: nextId++,
@@ -237,7 +237,7 @@ const blockers = computed(() => {
   const out = []
   if (!sessionName.value.trim()) out.push('Enter a session name')
   if (!sessionDate.value) out.push('Enter the session end date')
-  if (included.value.some(r => !r.weeksValid)) out.push(`Fix weeks that aren't a whole number from 0 to ${INSTRUCTOR_SESSION_WEEKS} (or uncheck those rows)`)
+  if (included.value.some(r => !r.weeksValid)) out.push(`Fix weeks that aren't a whole number (or uncheck those rows)`)
   if (included.value.some(r => !r.memberEmail)) out.push('Pick a member for every highlighted row (or uncheck it)')
   if (included.value.length === 0) out.push('No rows included')
   return out

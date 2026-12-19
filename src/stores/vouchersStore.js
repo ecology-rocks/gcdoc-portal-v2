@@ -196,7 +196,7 @@ export const useVouchersStore = defineStore('vouchers', {
           writes.push([doc(collection(db, 'logs')), {
             MemberEmail: email,
             Date: Timestamp.fromDate(date),
-            Activity: `Instructor - ${row.className} (${sessionName}, ${row.weeks} of ${INSTRUCTOR_SESSION_WEEKS} weeks)`,
+            Activity: `Instructor - ${row.className} (${sessionName}, ${row.weeks <= INSTRUCTOR_SESSION_WEEKS ? `${row.weeks} of ${INSTRUCTOR_SESSION_WEEKS} weeks` : `${rowHours} hours`})`,
             type: standardType,
             clockHours: rowHours,
             Hours: rowHours,

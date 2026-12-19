@@ -3,10 +3,10 @@ import { initializeApp, cert, getApps } from 'firebase-admin/app'
 import { getFirestore, Timestamp } from 'firebase-admin/firestore'
 import QRCode from 'qrcode'
 
-// Hand-issued voucher sets from the WordPress [gcdoc_voucher_issue] page - the website twin of the
+// Hand-issued voucher sets from the WordPress [voucher_admin] page - the website twin of the
 // portal's TrialVoucherIssuer / OneOffVoucherIssuer / InstructorVoucherIssuer. One difference: instructor
 // hours from the website go to the portal's approval queue (Status 'pending'), not straight to approved. The WP plugin decides
-// who may call this (site Administrators or the admin PIN) and passes issuedBy.
+// who may call this (Voucher Admins / site Administrators) and passes issuedBy.
 //
 // POST { action, ... } with the shared secret:
 //   issue              { kind: 'trial' | 'oneoff' | 'instructor', fiscalYear, issuedBy, ...kind fields }
@@ -141,8 +141,12 @@ async function instructorSessionExists(db, sessionName) {
 
 const parseWeeks = (value) => {
   const weeks = Number(String(value ?? '').trim())
-  return String(value ?? '').trim() !== '' && Number.isInteger(weeks) && weeks >= 0 && weeks <= INSTRUCTOR_SESSION_WEEKS ? weeks : null
+  // No upper limit: a registrar row can carry more than a session's 7 weeks (the hours go to approval anyway)
+  return String(value ?? '').trim() !== '' && Number.isInteger(weeks) && weeks >= 0 ? weeks : null
 }
+
+// "5 of 7 weeks", or just "12 hours" for a registrar-style row past the session length
+const weeksNote = (weeks) => weeks <= INSTRUCTOR_SESSION_WEEKS ? `${weeks} of ${INSTRUCTOR_SESSION_WEEKS} weeks` : `${weeks * INSTRUCTOR_HOURS_PER_WEEK} hours`
 
 async function previewInstructor(db, payload) {
   const sessionName = text(payload.sessionName)
@@ -232,7 +236,7 @@ async function buildIssue(db, payload) {
       const className = text(r.className)
       const weeks = parseWeeks(r.weeks)
       if (!membersById.has(email)) throw new InputError(`Pick a member for ${text(r.instructorName, 80) || className}.`)
-      if (weeks === null) throw new InputError(`Weeks for ${className} must be a whole number from 0 to ${INSTRUCTOR_SESSION_WEEKS}.`)
+      if (weeks === null) throw new InputError(`Weeks for ${className} must be a whole number (0 or more).`)
       const member = membersById.get(email)
       const instructorName = text(r.instructorName, 80) || memberName(member)
       if (weeks >= INSTRUCTOR_MIN_WEEKS) {
@@ -248,7 +252,7 @@ async function buildIssue(db, payload) {
           // "Last, First", as the approval queue shows it (same as member-log-submit.js)
           MemberName: `${member.LastName || ''}, ${member.FirstName || ''}`.trim(),
           Date: date,
-          Activity: `Instructor - ${className} (${sessionName}, ${weeks} of ${INSTRUCTOR_SESSION_WEEKS} weeks)`,
+          Activity: `Instructor - ${className} (${sessionName}, ${weeksNote(weeks)})`,
           type: STANDARD_LOG_TYPE,
           clockHours: hours,
           Hours: hours,

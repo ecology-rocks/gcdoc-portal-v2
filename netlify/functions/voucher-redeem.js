@@ -2,7 +2,7 @@ import { initializeApp, cert, getApps } from 'firebase-admin/app'
 import { getFirestore, Timestamp } from 'firebase-admin/firestore'
 
 // Look up, redeem or claim a voucher card for the WordPress [gcdoc_voucher] page. The WP plugin decides
-// who may redeem (site Administrators or the shared PIN) and calls this with the shared secret.
+// who may redeem (Voucher Admins: the gcdoc_manage_vouchers capability, or site Administrators) and calls this with the shared secret.
 //
 // POST { code, action: 'lookup' | 'redeem', redeemedBy }
 // -> { found, code, type, memberName, fiscalYear, fyLabel, reason, status, usedAt, usedBy, claimable, justRedeemed }

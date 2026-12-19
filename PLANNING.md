@@ -78,6 +78,8 @@ Today attendance is only implicit via logged hours — no record of "did they at
 
 **Claiming write-in cards + Vouchers page cleanup (2026-10-22)**: write-in cards (no person) print "Scan to add it to your gcdoc.com account"; `[gcdoc_voucher]` lets a logged-in WP user claim one by code or from its scanned page (`voucher-redeem.js` `claim` action sets `memberEmail`/`memberName`/`claimedAt`, and moves an unpublished card to handed out). The claim prompt is hidden from admins/PIN devices so scanning to mark used isn't confusing. Portal Vouchers page reorganized: calculation-rules box removed; issuing moved into one tabbed modal (`BaseModal.vue`); hand-issued sets are one line each, newest first, collapsed to 5, with a details modal; members table gained member-type / card-status filters, checkboxes with bulk Print / Publish / Mark handed out, and a per-member cards modal. Print page gained member type, last-name range and cards-per-member filters for printing the membership in batches, plus `?members=` (selected rows) and `?fy=`.
 
+**Voucher Admin page, PIN removed (2026-11-07)**: the shared admin PIN (`GCDOC_ADMIN_PIN` / `GCDOC_VOUCHER_PIN`, device cookie) is gone. Website voucher admin is now per person: logged-in WP users with the `gcdoc_manage_vouchers` capability (ticked as "Voucher Admin" on profiles by the gcdoc-core plugin) or Administrators, via `gcdoc_voucher_admin_actor()`. `[gcdoc_voucher_issue]` became `[voucher_admin]`: a "Mark a voucher used" code lookup on top, then the same issuing tabs and set pages; the page joins gcdoc-core's Club Jobs card through the `gcdoc_staff_tool_shortcodes` filter. The public `[gcdoc_voucher]` page keeps Mark Used for Voucher Admins (now with an "are you sure" confirm, since it can't be undone) and shows logged-out visitors a "Voucher Admins: log in to mark this used" link that returns them to the same card. Admin AJAX endpoints are logged-in only (no `nopriv`). Vouchers are recorded with the person's WP display name; older ones may say "PIN (website)".
+
 _Original plan notes:_
 
 `src/stores/logsStore.js` already *computes* voucher counts a member has earned (`vouchersByMember`: 1 per 25 hrs once ≥50 hrs/FY; `blueVouchersByMember`: cleaning clock hours / 8) but nothing tracks whether an earned voucher has actually been **issued/handed out or redeemed**. Needs a real ledger, not just a derived count.
@@ -87,3 +89,21 @@ _Original plan notes:_
 - **Distribution UI** (new admin view, e.g. `VoucherManager.vue`): list members with outstanding earned-but-not-issued vouchers, mark as issued (who/when), and mark as redeemed (what it was used for — e.g. trial entry, merchandise)
 - Decide the redemption model: vouchers redeemed against trial fees/entries elsewhere in the club's process, so this may just need a "redeemed" flag + note field rather than integration with a payment system
 - Optional later: show a member's voucher balance (earned vs. available) on the WP plugin dues/hours shortcode, same pattern as the dues estimate
+
+## Phase 6 — Group email from the portal (idea, noted 2026-11-09 — not started)
+
+Goal: email groups of members straight from the portal, without going through the owner's personal Gmail or the main site's MailPoet.
+
+Rough idea, to flesh out later:
+- Pick recipients with the filters the portal already has (membership type, dues paid/unpaid, applicants, FY hours, selected rows on the members table), then write and send one message to that group.
+- Send through a Netlify function (like the voucher/report functions) so the API key stays server-side.
+- Relay options:
+  - **Mailgun:** a proper sending API, built for this. Likely the better fit.
+  - **ImprovMX:** mainly an inbound forwarding service; its SMTP sending is a paid add-on and isn't meant for bulk mail. Maybe useful for the reply-to address instead.
+- Keep a log of what was sent, to whom and when (e.g. an `emails` collection, or `email_sent` changelog entries per member).
+
+Open questions:
+- Which from-address and sending domain? A subdomain such as `mail.gcdoc.com` keeps this separate from MailPoet's sending reputation. Either way it needs SPF/DKIM DNS records.
+- Where should replies go?
+- Do we need unsubscribe handling for bulk messages, and how does it stay in step with MailPoet's list?
+- Volume limits and cost on the provider's plan.
