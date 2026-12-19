@@ -55,6 +55,9 @@
           <RouterLink to="/email" class="nav-item" active-class="active" @click="closeSidebar">
             <span class="icon">✉️</span> Email Members
           </RouterLink>
+          <RouterLink to="/contact-updates" class="nav-item" active-class="active" @click="closeSidebar">
+            <span class="icon">📇</span> Contact Updates
+          </RouterLink>
           <RouterLink to="/vouchers" class="nav-item" active-class="active" @click="closeSidebar">
             <span class="icon">🎟️</span> Vouchers
           </RouterLink>

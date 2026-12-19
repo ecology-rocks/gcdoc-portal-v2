@@ -41,6 +41,7 @@
 <script setup>
 import { ref, watch } from 'vue'
 import { useMembersStore, DUES_PENDING_REASONS } from '@/stores/membersStore'
+import { contactFieldLabel } from '@/utils/contactUpdates'
 
 const props = defineProps(['memberEmail'])
 
@@ -105,6 +106,17 @@ const describe = (entry) => {
       return { icon: '✉️', text: `Email changed: ${entry.from} → ${entry.to}` }
     case 'email_sent':
       return { icon: '📤', text: `Emailed: "${entry.subject}"`, detail: entry.to }
+    case 'contact_confirmed':
+      return { icon: '☑️', text: 'Confirmed contact info is correct (website)' }
+    case 'contact_update':
+      return {
+        icon: '📇',
+        text: 'Contact info updated (website correction)',
+        detail: [
+          Object.entries(entry.changes || {}).map(([k, c]) => `${contactFieldLabel(k)}: ${c.from || '(blank)'} → ${c.to || '(blank)'}`).join('; '),
+          entry.note
+        ].filter(Boolean).join(' · ')
+      }
     case 'note':
       return { icon: '📝', text: entry.text }
     default:

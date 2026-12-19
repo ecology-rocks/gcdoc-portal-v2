@@ -2,6 +2,7 @@
 import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useEmailStore } from '@/stores/emailStore'
+import { contactConfirmedThisYear } from '@/utils/contactUpdates'
 import { useMembersStore, APPLICANT_CHECKLIST, duesStatus } from '@/stores/membersStore'
 import DuesStatusBadge from '@/components/admin/DuesStatusBadge.vue'
 import { useLogsStore } from '@/stores/logsStore'
@@ -21,6 +22,8 @@ const selectedType = ref('')
 const selectedJoinYear = ref('')
 // '' all | 'unpaid' not paid and not pending | 'pending' | 'notpaid' unpaid + pending | 'paid'
 const duesFilter = ref('')
+// '' all | 'confirmed' | 'unconfirmed' - contact info checked this calendar year (?contact= from Contact Updates)
+const contactFilter = ref(['confirmed', 'unconfirmed'].includes(route.query.contact) ? route.query.contact : '')
 const showInactive = ref(false)
 const minHours = ref('')
 const maxHours = ref('')
@@ -191,6 +194,11 @@ const filteredMembers = computed(() => {
         list = list.filter(m => duesStatus(m) !== 'paid')
     } else if (duesFilter.value) {
         list = list.filter(m => duesStatus(m) === duesFilter.value)
+    }
+
+    if (contactFilter.value) {
+        const want = contactFilter.value === 'confirmed'
+        list = list.filter(m => contactConfirmedThisYear(m) === want)
     }
 
     if (minHours.value !== '' && minHours.value !== null) {
@@ -392,6 +400,11 @@ const emailShown = () => {
                         <option value="notpaid">2026 Dues: Not paid + pending</option>
                         <option value="paid">2026 Dues: Paid</option>
                     </select>
+                    <select v-model="contactFilter" class="filter-select">
+                        <option value="">Contact info: any</option>
+                        <option value="confirmed">Contact info: confirmed this year</option>
+                        <option value="unconfirmed">Contact info: not confirmed this year</option>
+                    </select>
                     <label class="dues-filter">
                         <input type="checkbox" v-model="showInactive">
                         Show Inactive
@@ -418,7 +431,7 @@ const emailShown = () => {
             </div>
             <div class="dues-stat">
                 <span class="dues-stat-value">{{ duesSummary.total }}</span>
-                <span class="dues-stat-label">Total{{ (search || selectedType || selectedJoinYear !== '' || duesFilter || minHours !== '' || maxHours !== '') ? ' (filtered)' : '' }}</span>
+                <span class="dues-stat-label">Total{{ (search || selectedType || selectedJoinYear !== '' || duesFilter || contactFilter || minHours !== '' || maxHours !== '') ? ' (filtered)' : '' }}</span>
             </div>
             <button
               @click="copyAllEmails"
@@ -464,6 +477,7 @@ const emailShown = () => {
                     <div class="hours-text">Last Year FY Hours: <strong>{{ getLastYearFYHours(m.Email) }}</strong></div>
                     <div v-if="joinYearOf(m)" class="secondary-text">Joined: {{ joinYearOf(m) }}</div>
                     <div v-if="m.VotedInDate" class="secondary-text">Voted In: {{ m.VotedInDate }}</div>
+                    <div v-if="m.ContactConfirmedAt" class="secondary-text">Contact info confirmed: {{ formatDate(m.ContactConfirmedAt) }}</div>
                     <DuesStatusBadge :member="m" class="dues-control" />
                     <div v-if="m.MembershipType === 'Applicant'" class="applicant-steps">
                         <label v-for="item in APPLICANT_CHECKLIST" :key="item.field" class="step-check">

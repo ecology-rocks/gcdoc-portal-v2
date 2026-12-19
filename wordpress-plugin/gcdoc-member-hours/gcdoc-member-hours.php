@@ -2,7 +2,7 @@
 /**
  * Plugin Name: GCDOC Member Hours
  * Description: Shows the logged-in WordPress member's volunteer hours/log history, pulled from the GCDOC portal.
- * Version: 1.0.0
+ * Version: 1.01
  */
 
 if (!defined('ABSPATH')) {
@@ -18,6 +18,7 @@ if (!defined('ABSPATH')) {
 // Optional - default to the same Netlify site as GCDOC_VOUCHER_ENDPOINT, so only set these if they live elsewhere:
 // define('GCDOC_VOUCHER_ISSUE_ENDPOINT', 'https://your-netlify-site.netlify.app/.netlify/functions/voucher-issue');
 // define('GCDOC_MEMBER_VOUCHERS_ENDPOINT', 'https://your-netlify-site.netlify.app/.netlify/functions/member-vouchers');
+// define('GCDOC_CONTACT_UPDATE_ENDPOINT', 'https://your-netlify-site.netlify.app/.netlify/functions/contact-update');
 
 define('GCDOC_DUES_PAGE_URL', 'https://gcdoc.com/2026-dues');
 define('GCDOC_DUES_PRODUCT_URL', 'https://gcdoc.com/product/membership-dues/');
@@ -877,6 +878,196 @@ function gcdoc_voucher_handle_post() {
     }
 }
 add_action('template_redirect', 'gcdoc_voucher_handle_post');
+
+// --- [gcdoc_update_info]: "check your contact info" page ---
+// Opened from the personal link (?t=TOKEN) in the portal's mail-merge email. No login: the long
+// random token is the key, and it only ever shows/changes that one member. Corrections don't change
+// anything directly - they wait in the portal for the admin to approve (contact-update.js).
+// No nonce on the form on purpose: the token already proves who's submitting, and a cached page's
+// expired nonce would block members.
+
+// Keep in sync with CONTACT_FIELDS in the portal's src/utils/contactUpdates.js
+function gcdoc_contact_fields() {
+    return [
+        'FirstName' => 'First name',
+        'LastName' => 'Last name',
+        'FirstName2' => 'First name',
+        'LastName2' => 'Last name',
+        'Address' => 'Street address',
+        'City' => 'City',
+        'State' => 'State',
+        'Zip' => 'Zip',
+        'Phone1' => 'Phone',
+        'Phone1Type' => 'Type (cell, home...)',
+        'Phone2' => 'Second phone',
+        'PhoneType2' => 'Type',
+        'Email' => 'Email',
+    ];
+}
+
+function gcdoc_contact_update_call($body) {
+    $endpoint = gcdoc_voucher_endpoint('GCDOC_CONTACT_UPDATE_ENDPOINT', 'contact-update');
+    if (!$endpoint) {
+        return new WP_Error('gcdoc_config', 'GCDOC_VOUCHER_ENDPOINT is not configured in wp-config.php.');
+    }
+    return gcdoc_call_report_endpoint($endpoint, $body, 20);
+}
+
+function gcdoc_contact_token_from_request() {
+    $token = isset($_REQUEST['t']) ? sanitize_text_field(wp_unslash($_REQUEST['t'])) : '';
+    return preg_match('/^[A-Za-z0-9_-]{20,64}$/', $token) ? $token : '';
+}
+
+function gcdoc_contact_handle_post() {
+    $token = gcdoc_contact_token_from_request();
+    if ($token !== '') {
+        // Personal details on this page: never let a cache plugin store it
+        if (!defined('DONOTCACHEPAGE')) {
+            define('DONOTCACHEPAGE', true);
+        }
+        nocache_headers();
+    }
+    if (empty($_POST['gcdoc_contact_action']) || $token === '') {
+        return;
+    }
+    $kind = $_POST['gcdoc_contact_action'] === 'changes' ? 'changes' : 'confirm';
+    $fields = [];
+    if ($kind === 'changes') {
+        foreach (array_keys(gcdoc_contact_fields()) as $key) {
+            if (isset($_POST['f'][$key])) {
+                $fields[$key] = sanitize_text_field(wp_unslash($_POST['f'][$key]));
+            }
+        }
+    }
+    $result = gcdoc_contact_update_call([
+        'action' => 'submit',
+        'token' => $token,
+        'kind' => $kind,
+        'fields' => $fields,
+        'note' => $kind === 'changes' ? sanitize_textarea_field(wp_unslash($_POST['note'] ?? '')) : '',
+    ]);
+    if (is_wp_error($result)) {
+        $flag = 'error';
+    } elseif (empty($result['ok'])) {
+        $flag = ($result['error'] ?? '') === 'bad_email' ? 'bad_email' : 'error';
+    } else {
+        $flag = $result['kind'] === 'changes' ? 'sent' : 'confirmed';
+    }
+    $back = add_query_arg(['t' => $token, 'result' => $flag], remove_query_arg(['t', 'result'], home_url(add_query_arg([], $_SERVER['REQUEST_URI'] ?? ''))));
+    wp_safe_redirect($back);
+    exit;
+}
+add_action('template_redirect', 'gcdoc_contact_handle_post');
+
+function gcdoc_update_info_shortcode() {
+    $token = gcdoc_contact_token_from_request();
+    $contact = '<a href="mailto:membership@gcdoc.com">membership@gcdoc.com</a>';
+    if ($token === '') {
+        return '<div class="gcdoc-update-info"><p>This page is for the personal link in your GCDOC email. '
+            . 'Please use the link from that email, or write to ' . $contact . '.</p></div>';
+    }
+
+    $result = isset($_GET['result']) ? sanitize_key($_GET['result']) : '';
+    if ($result === 'confirmed') {
+        return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-ok">✓ Thank you! '
+            . 'We\'ve noted that your contact info is correct.</p></div>';
+    }
+    if ($result === 'sent') {
+        return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-ok">✓ Thank you! '
+            . 'Your corrections were sent to the club, and the records will be updated once they\'re reviewed. '
+            . 'If you changed your email, please also change it on your gcdoc.com account.</p></div>';
+    }
+
+    $data = gcdoc_contact_update_call(['action' => 'get', 'token' => $token]);
+    if (is_wp_error($data)) {
+        return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">Unable to load your info right now. '
+            . 'Please try again later, or write to ' . $contact . '.</p></div>';
+    }
+    if (empty($data['ok'])) {
+        return '<div class="gcdoc-update-info"><p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">This link isn\'t valid. '
+            . 'Please use the link from your most recent GCDOC email, or write to ' . $contact . '.</p></div>';
+    }
+
+    $m = $data['member'];
+    $labels = gcdoc_contact_fields();
+    $input = function ($key, $type = 'text') use ($m, $labels) {
+        return '<label>' . esc_html($labels[$key]) . ' <input type="' . esc_attr($type) . '" name="f[' . esc_attr($key) . ']" value="'
+            . esc_attr($m[$key] ?? '') . '"' . ($key === 'Email' ? ' required' : '') . '></label>';
+    };
+    $has_second = trim(($m['FirstName2'] ?? '') . ($m['LastName2'] ?? '')) !== '';
+
+    ob_start();
+    ?>
+    <div class="gcdoc-update-info">
+        <?php if ($result === 'error') : ?>
+            <p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">Something went wrong saving that. Please try again, or write to <?php echo $contact; ?>.</p>
+        <?php elseif ($result === 'bad_email') : ?>
+            <p class="gcdoc-voucher-msg gcdoc-voucher-msg-bad">That email address doesn't look right - please check it and try again.</p>
+        <?php endif; ?>
+        <?php if (!empty($data['pendingAt'])) : ?>
+            <p class="gcdoc-voucher-msg">We already have corrections from you that are waiting to be reviewed. Sending again replaces them.</p>
+        <?php endif; ?>
+
+        <p>Here's the contact info GCDOC has on file for you. If it's all correct, just click <strong>Everything's correct</strong>.
+            If anything is wrong or missing - including how your name is spelled - fix it below and click <strong>Send corrections</strong>.</p>
+
+        <form method="post" class="gcdoc-update-form">
+            <input type="hidden" name="t" value="<?php echo esc_attr($token); ?>">
+            <fieldset>
+                <legend>Name</legend>
+                <div class="gcdoc-update-row"><?php echo $input('FirstName') . $input('LastName'); ?></div>
+            </fieldset>
+            <?php if ($has_second) : ?>
+                <fieldset>
+                    <legend>Second person on this membership</legend>
+                    <div class="gcdoc-update-row"><?php echo $input('FirstName2') . $input('LastName2'); ?></div>
+                </fieldset>
+            <?php endif; ?>
+            <fieldset>
+                <legend>Mailing address</legend>
+                <?php echo $input('Address'); ?>
+                <div class="gcdoc-update-row"><?php echo $input('City') . $input('State') . $input('Zip'); ?></div>
+            </fieldset>
+            <fieldset>
+                <legend>Phone</legend>
+                <div class="gcdoc-update-row"><?php echo $input('Phone1', 'tel') . $input('Phone1Type'); ?></div>
+                <div class="gcdoc-update-row"><?php echo $input('Phone2', 'tel') . $input('PhoneType2'); ?></div>
+            </fieldset>
+            <fieldset>
+                <legend>Email</legend>
+                <?php echo $input('Email', 'email'); ?>
+            </fieldset>
+            <label>Anything else we should know? (optional)
+                <textarea name="note" rows="3"></textarea>
+            </label>
+            <div class="gcdoc-update-actions">
+                <button type="submit" name="gcdoc_contact_action" value="confirm" formnovalidate>✓ Everything's correct</button>
+                <button type="submit" name="gcdoc_contact_action" value="changes" class="gcdoc-voucher-btn-secondary">Send corrections</button>
+            </div>
+            <p class="gcdoc-update-small">Corrections are reviewed before the club's records change.</p>
+        </form>
+        <script>
+            // Edited something but clicked "Everything's correct"? Offer to send the edits instead.
+            (function () {
+                var form = document.querySelector('.gcdoc-update-form');
+                var ok = form && form.querySelector('button[value="confirm"]');
+                if (!ok) return;
+                ok.addEventListener('click', function (e) {
+                    var edited = Array.prototype.some.call(form.querySelectorAll('input[name^="f["], textarea'), function (el) {
+                        return el.value.trim() !== el.defaultValue.trim();
+                    });
+                    if (edited && confirm('You changed some details. Send them as corrections instead?')) {
+                        e.preventDefault();
+                        form.querySelector('button[value="changes"]').click();
+                    }
+                });
+            })();
+        </script>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+add_shortcode('gcdoc_update_info', 'gcdoc_update_info_shortcode');
 
 // --- Printable voucher cards ---
 // Same 3.5in x 2in card as the portal's VoucherPrint.vue. Cards show on screen at real size; "Print"
@@ -2126,6 +2317,14 @@ function gcdoc_hours_styles() {
 
         /* [voucher_admin] */
         .gcdoc-vadmin-redeem { max-width: 460px; margin-bottom: 2rem; }
+        .gcdoc-update-info { max-width: 560px; }
+        .gcdoc-update-form fieldset { border: 1px solid #e5e7eb; border-radius: 6px; padding: 0.6rem 0.8rem; margin: 0 0 0.75rem; }
+        .gcdoc-update-form legend { font-weight: 600; padding: 0 0.3rem; }
+        .gcdoc-update-form label { display: block; font-size: 0.9rem; margin-bottom: 0.4rem; flex: 1; min-width: 120px; }
+        .gcdoc-update-form input, .gcdoc-update-form textarea { display: block; width: 100%; box-sizing: border-box; padding: 0.45rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 1rem; margin-top: 0.15rem; }
+        .gcdoc-update-row { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+        .gcdoc-update-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.5rem; }
+        .gcdoc-update-small { font-size: 0.8rem; color: #6b7280; }
         .gcdoc-voucher-staff { margin: 0.9rem 0 0; font-size: 0.85rem; color: #4b5563; }
         .gcdoc-voucher-staff a { color: #2563eb; text-decoration: underline; }
         .gcdoc-vissue-who { font-size: 0.9rem; color: #4b5563; }

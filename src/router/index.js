@@ -41,6 +41,7 @@ const router = createRouter({
         { path: 'vouchers', name: 'vouchers', component: VouchersView, meta: { role: 'admin' } },
         { path: 'vouchers/print', name: 'voucher-print', component: VoucherPrint, meta: { role: 'admin' } },
         { path: 'email', name: 'email', component: () => import('@/modules/email/EmailComposer.vue'), meta: { role: 'admin' } },
+        { path: 'contact-updates', name: 'contact-updates', component: () => import('@/modules/members/ContactUpdates.vue'), meta: { role: 'admin' } },
         { path: 'meeting/print/:kind?', name: 'meeting-print', component: MeetingPrintable, meta: { role: 'admin' } },
         // Members
         {

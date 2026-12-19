@@ -53,6 +53,8 @@ export const isEligibleToVote = (m) =>
 //   applicant_step         { field, label, done }
 //   note                   { text }
 //   email_sent             { subject, to, messageId }   (written by netlify/functions/email-send.js)
+//   contact_confirmed      { }   member clicked "all correct" on the website (by: 'website'; contact-update.js)
+//   contact_update         { changes: { field: { from, to } }, note }   admin approved a website correction
 const changelogCollection = (memberId) => collection(db, 'members', memberId, 'changelog')
 
 const newChangelogEntry = (type, fields = {}) => ({
@@ -263,6 +265,52 @@ export const useMembersStore = defineStore('members', {
       const memberId = normalizeEmail(emailId)
       const snap = await getDocs(query(changelogCollection(memberId), orderBy('date', 'desc')))
       return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    },
+
+    // Approve a website contact-info correction (contactUpdates/{id}, from contact-update.js).
+    // `values` = { field: newValue } as the admin finally chose them. Email goes through
+    // transferMemberEmail afterwards, since it's the doc ID.
+    async applyContactUpdate(update, values, note = '') {
+      const memberId = normalizeEmail(update.memberId)
+      const memberRef = doc(db, 'members', memberId)
+      const snap = await getDoc(memberRef)
+      if (!snap.exists()) throw new Error('That member no longer exists.')
+      const before = snap.data()
+
+      const newEmail = values.Email !== undefined ? normalizeEmail(values.Email) : ''
+      const emailChanges = newEmail && newEmail !== normalizeEmail(before.Email || memberId)
+      if (emailChanges && (await getDoc(doc(db, 'members', newEmail))).exists()) {
+        throw new Error(`A member already exists at ${newEmail}. Fix that first, or approve without the email change.`)
+      }
+
+      const fields = {}
+      const changes = {}
+      Object.entries(values).forEach(([key, value]) => {
+        if (key === 'Email') return
+        const to = String(value ?? '').trim()
+        if (to === String(before[key] ?? '').trim()) return
+        fields[key] = to
+        changes[key] = { from: String(before[key] ?? ''), to }
+      })
+      if (emailChanges) changes.Email = { from: before.Email || memberId, to: newEmail }
+
+      const batch = writeBatch(db)
+      batch.update(memberRef, { ...fields, ContactConfirmedAt: Timestamp.now(), updatedAt: new Date() })
+      addChangelogToBatch(batch, memberId, 'contact_update', { changes, note: (note || '').trim() })
+      batch.update(doc(db, 'contactUpdates', update.id), {
+        status: 'approved', reviewedAt: Timestamp.now(), reviewedBy: useAuthStore().user?.email || '', applied: changes
+      })
+      await batch.commit()
+
+      if (emailChanges) await this.transferMemberEmail(memberId, newEmail)
+    },
+
+    async dismissContactUpdate(update) {
+      const batch = writeBatch(db)
+      batch.update(doc(db, 'contactUpdates', update.id), {
+        status: 'dismissed', reviewedAt: Timestamp.now(), reviewedBy: useAuthStore().user?.email || ''
+      })
+      await batch.commit()
     },
 
     async addChangelogNote(emailId, text) {

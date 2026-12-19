@@ -5,7 +5,7 @@ import { useMembersStore } from '@/stores/membersStore'
 import { useLogsStore } from '@/stores/logsStore'
 import { useEmailStore } from '@/stores/emailStore'
 import MemberSelect from '@/components/admin/MemberSelect.vue'
-import { MERGE_FIELDS, STARTER_TEMPLATES, mergeText, unknownFields, missingFields } from '@/utils/mailMerge'
+import { MERGE_FIELDS, STARTER_TEMPLATES, mergeText, unknownFields, missingFields, fieldsIn } from '@/utils/mailMerge'
 import { todayLocalIso } from '@/utils/dates'
 import { auth } from '@/firebase'
 
@@ -109,7 +109,43 @@ const hasEmail = (m) => String(m.Email || '').includes('@')
 const sendable = computed(() => recipients.value.filter(hasEmail))
 const noEmail = computed(() => recipients.value.filter(m => !hasEmail(m)))
 
-const ctx = computed(() => ({ fyHours: logsStore.fiscalYearHours }))
+// --- Personal contact-info links ({UpdateLink}), created by netlify/functions/contact-update.js ---
+const updateTokens = ref({}) // memberId -> token
+const linkError = ref('')
+const loadingLinks = ref(false)
+const usesUpdateLink = computed(() => fieldsIn(subject.value, body.value).includes('UpdateLink'))
+const missingLinks = computed(() => (usesUpdateLink.value ? sendable.value.filter(m => !updateTokens.value[m.id]) : []))
+
+// Returns true once every recipient has a link. Existing links are reused, so this is safe to repeat.
+const ensureLinks = async () => {
+  const ids = missingLinks.value.map(m => m.id)
+  if (!ids.length) return true
+  if (loadingLinks.value) return false
+  loadingLinks.value = true
+  linkError.value = ''
+  try {
+    const token = await auth.currentUser?.getIdToken()
+    const res = await fetch('/.netlify/functions/contact-update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action: 'tokens', memberIds: ids })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.tokens) throw new Error(data.error || `Couldn't create links (${res.status})`)
+    updateTokens.value = { ...updateTokens.value, ...data.tokens }
+  } catch (err) {
+    console.error('Update links failed', err)
+    linkError.value = err.message
+  } finally {
+    loadingLinks.value = false
+  }
+  return missingLinks.value.length === 0
+}
+watch([usesUpdateLink, () => sendable.value.map(m => m.id).join()], () => {
+  if (usesUpdateLink.value) ensureLinks()
+})
+
+const ctx = computed(() => ({ fyHours: logsStore.fiscalYearHours, updateTokens: updateTokens.value }))
 const unknown = computed(() => unknownFields(subject.value, body.value))
 const missingFor = (m) => missingFields(m, ctx.value, subject.value, body.value)
 const membersMissing = computed(() => sendable.value.filter(m => missingFor(m).length))
@@ -149,7 +185,8 @@ const copyAddresses = () => copy(
 )
 
 // One row per recipient: the merged subject/body plus every field, for a Gmail/Word mail merge
-const downloadCsv = () => {
+const downloadCsv = async () => {
+  if (usesUpdateLink.value && !(await ensureLinks())) return alert(`Couldn't create everyone's personal link. ${linkError.value}`)
   const rows = sendable.value.map(m => {
     const { subject: s, body: b } = merged(m)
     const fields = Object.fromEntries(Object.entries(MERGE_FIELDS).map(([key, f]) => [key, f.value(m, ctx.value)]))
@@ -180,6 +217,10 @@ const failedCount = computed(() => sendable.value.filter(m => sendStatus.value[m
 const sendAll = async () => {
   const targets = unsent.value
   if (!targets.length || sending.value) return
+  if (usesUpdateLink.value && !(await ensureLinks())) {
+    alert(`Couldn't create everyone's personal link${linkError.value ? `: ${linkError.value}` : ''}. Nothing was sent.`)
+    return
+  }
   if (unknown.value.length && !confirm(`The message has ${unknown.value.map(k => '{' + k + '}').join(', ')}, which isn't a merge field and will be sent as typed. Send anyway?`)) return
   const limitNote = targets.length > BREVO_DAILY_LIMIT
     ? `\n\nThat's more than Brevo's free ${BREVO_DAILY_LIMIT} a day - the rest will fail and can be sent tomorrow with this button.`
@@ -287,6 +328,8 @@ const sendAll = async () => {
         <p v-if="unknown.length" class="warn">
           Not a merge field (will be sent as typed): {{ unknown.map(k => '{' + k + '}').join(', ') }}
         </p>
+        <p v-if="usesUpdateLink && loadingLinks" class="hint">Creating personal links...</p>
+        <p v-else-if="linkError" class="warn">Personal links: {{ linkError }} <button class="btn-link" @click="ensureLinks">Try again</button></p>
         <p v-if="membersMissing.length" class="warn">
           ⚠️ {{ membersMissing.length }} recipient{{ membersMissing.length === 1 ? ' has' : 's have' }} a blank field this message uses - they're marked in the list.
         </p>

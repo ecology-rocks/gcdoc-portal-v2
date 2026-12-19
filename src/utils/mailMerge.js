@@ -1,5 +1,6 @@
 // Mail merge: {Field} placeholders in a subject/body, filled per member.
 import { APPLICANT_CHECKLIST, DUES_YEAR, duesStatus, duesPendingText } from '@/stores/membersStore'
+import { updateLinkFor } from '@/utils/contactUpdates'
 
 const str = (v) => String(v ?? '').trim()
 const join = (parts, sep) => parts.map(str).filter(Boolean).join(sep)
@@ -58,7 +59,12 @@ export const MERGE_FIELDS = {
     value: (m) => (isApplicant(m) ? APPLICANT_CHECKLIST.filter(i => !m[i.field]).map(i => i.label).join(', ') : ''),
     blank: '(all done)'
   },
-  Year: { label: 'This year', value: () => String(new Date().getFullYear()) }
+  Year: { label: 'This year', value: () => String(new Date().getFullYear()) },
+  // Personal "check your contact info" link; the composer fetches tokens into ctx.updateTokens
+  UpdateLink: {
+    label: 'Personal link to confirm/correct contact info',
+    value: (m, ctx) => updateLinkFor(ctx.updateTokens?.[m.id])
+  }
 }
 
 const PLACEHOLDER = /\{([A-Za-z0-9]+)\}/g
@@ -95,7 +101,10 @@ Address:
 Phone: {Phones}
 Email: {Email}
 
-If it's all correct, you don't need to do anything (or just reply "all correct"). If anything is wrong or missing - including how your name is spelled - please reply to this email with the fix.
+Please take a moment to confirm it's right, or fix anything that's wrong or missing - including how your name is spelled - here:
+{UpdateLink}
+
+(Or just reply to this email with any corrections.)
 
 Thank you!
 GCDOC Membership`
